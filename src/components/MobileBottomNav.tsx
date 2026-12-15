@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useCurrentUser, useStore } from "@/lib/store";
-import { useCanModule } from "@/lib/permissions";
+import { useCanModule, useMemberPlayScheduleAccess } from "@/lib/permissions";
 import {
   Sheet,
   SheetContent,
@@ -42,6 +42,7 @@ export function MobileBottomNav() {
   const pathname = useRouterState({ select: (r) => r.location.pathname });
 
   const [moreOpen, setMoreOpen] = useState(false);
+  const hasPlayScheduleAccess = useMemberPlayScheduleAccess();
 
   if (!user) return null;
 
@@ -84,7 +85,7 @@ export function MobileBottomNav() {
       show: isVol || (isAdmin && canTrainings),
     },
     { to: "/credits", label: "Wallet", icon: Wallet, show: isMember || (isAdmin && canCredits) },
-    { to: "/events", label: "Play Schedules", icon: CalendarDays, show: isMember },
+    { to: "/events", label: "Play Schedules", icon: CalendarDays, show: isMember && hasPlayScheduleAccess },
     {
       to: "/schedules",
       label: "Play Schedules",

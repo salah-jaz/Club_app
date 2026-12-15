@@ -1,5 +1,10 @@
 import { createFileRoute, Outlet, Navigate, useRouterState } from "@tanstack/react-router";
-import { canModule, firstAllowedAdminPath, moduleForPath } from "@/lib/permissions";
+import {
+  canModule,
+  firstAllowedAdminPath,
+  memberHasPlayScheduleAccess,
+  moduleForPath,
+} from "@/lib/permissions";
 import { AppSidebar } from "@/components/AppSidebar";
 import { MobileBottomNav } from "@/components/MobileBottomNav";
 import { ImpersonationBanner } from "@/components/ImpersonationBanner";
@@ -21,6 +26,7 @@ export const Route = createFileRoute("/_authenticated")({
 function Layout() {
   const userId = useStore((s) => s.currentUserId);
   const user = useCurrentUser();
+  const members = useStore((s) => s.members);
   const timezone = useStore((s) => s.timezone);
 
   const { pathname, isNavigating } = useRouterState({
@@ -213,6 +219,13 @@ function Layout() {
     if (!leagueGroups || leagueGroups.length === 0) {
       return <Navigate to="/dashboard" />;
     }
+  }
+  if (
+    user.role === "member" &&
+    (pathname.startsWith("/events") || pathname.startsWith("/invitations")) &&
+    !memberHasPlayScheduleAccess(user, members)
+  ) {
+    return <Navigate to="/dashboard" />;
   }
 
   // Breadcrumb screen name resolution

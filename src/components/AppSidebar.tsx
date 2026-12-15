@@ -31,7 +31,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useCurrentUser, useStore } from "@/lib/store";
-import { useCanModule } from "@/lib/permissions";
+import { useCanModule, useMemberPlayScheduleAccess } from "@/lib/permissions";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 import { openPolicyExternal } from "@/lib/policies";
@@ -69,6 +69,7 @@ export function AppSidebar() {
   const canAdminManagement = useCanModule("admin_management");
   const leagueGroups = useStore((s) => s.leagueGroups);
   const hasGroupMembership = Array.isArray(leagueGroups) && leagueGroups.length > 0;
+  const hasPlayScheduleAccess = useMemberPlayScheduleAccess();
 
   if (!user) return null;
 
@@ -100,7 +101,7 @@ export function AppSidebar() {
     },
     { to: "/members", label: "Members", icon: Users, show: isMember || (isAdmin && canMembers) },
     { to: "/credits", label: "Wallet", icon: Wallet, show: isMember || (isAdmin && canCredits) },
-    { to: "/events", label: "Play Schedules", icon: CalendarDays, show: isMember },
+    { to: "/events", label: "Play Schedules", icon: CalendarDays, show: isMember && hasPlayScheduleAccess },
     {
       to: "/schedules",
       label: "Play Schedules",

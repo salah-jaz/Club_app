@@ -735,10 +735,16 @@ class TrainingController extends Controller
 
         foreach ($existingInvs as $inv) {
             if (!in_array($inv->training_id, $selectedSids) && $inv->status !== 'accepted') {
+                TrainingDate::where('training_id', $inv->training_id)
+                    ->where('member_id', $member->id)
+                    ->whereNull('attended')
+                    ->whereNull('refund_status')
+                    ->delete();
                 $inv->delete();
             }
         }
 
+        $holidayDates = Holiday::pluck('date')->toArray();
         foreach ($selectedSids as $sid) {
             $inv = TrainingInvitation::where('training_id', $sid)->where('member_id', $member->id)->first();
             if (!$inv) {
@@ -752,6 +758,21 @@ class TrainingController extends Controller
                 if ($inv->status !== 'accepted') {
                     $inv->status = 'open';
                     $inv->save();
+                }
+            }
+
+            $sessionObj = Training::find($sid);
+            if ($sessionObj) {
+                $sIso = \Carbon\Carbon::parse($sessionObj->start_date)->toDateString();
+                if (!in_array($sIso, $holidayDates, true)) {
+                    TrainingDate::firstOrCreate([
+                        'training_id' => $sid,
+                        'member_id' => $member->id,
+                    ], [
+                        'id' => 'td_' . Str::random(8),
+                        'date' => \Carbon\Carbon::parse($sessionObj->start_date)->format('Y-m-d H:i:s'),
+                        'attended' => null,
+                    ]);
                 }
             }
         }
@@ -1970,6 +1991,55 @@ class TrainingController extends Controller
             'refundStatus' => $d->refund_status,
             'refundAmount' => $d->refund_amount !== null ? (float)$d->refund_amount : null,
         ]));
+    }
+
+    /**
+     * Ensure an attendance (TrainingDate) row exists for a member who has an active/accepted invitation
+     * on the given session, so attendance can be marked even for invitations sent before date creation.
+     */
+    public function ensureDate(Request $request)
+    {
+        if ($response = PermissionHelper::requireAdminPermission($request, 'trainings.edit')) {
+            return $response;
+        }
+
+        $request->validate([
+            'trainingId' => 'required|string',
+            'memberId' => 'required|string',
+        ]);
+
+        $tr = Training::findOrFail($request->trainingId);
+        $member = Member::findOrFail($request->memberId);
+
+        $inv = TrainingInvitation::where('training_id', $tr->id)
+            ->where('member_id', $member->id)
+            ->whereIn('status', ['accepted', 'open', 'waiting'])
+            ->first();
+
+        if (!$inv) {
+            return response()->json([
+                'message' => 'No sent or accepted invitation found for this member and session.',
+            ], 422);
+        }
+
+        $tDate = TrainingDate::firstOrCreate([
+            'training_id' => $tr->id,
+            'member_id' => $member->id,
+        ], [
+            'id' => 'td_' . Str::random(8),
+            'date' => \Carbon\Carbon::parse($tr->start_date)->format('Y-m-d H:i:s'),
+            'attended' => null,
+        ]);
+
+        return response()->json([
+            'id' => $tDate->id,
+            'trainingId' => $tDate->training_id,
+            'memberId' => $tDate->member_id,
+            'date' => $tDate->date ? \Carbon\Carbon::parse($tDate->date)->format('Y-m-d H:i:s') : null,
+            'attended' => $tDate->attended === null ? null : (bool)$tDate->attended,
+            'refundStatus' => $tDate->refund_status,
+            'refundAmount' => $tDate->refund_amount !== null ? (float)$tDate->refund_amount : null,
+        ]);
     }
 
     public function markAttendance(Request $request, $id)

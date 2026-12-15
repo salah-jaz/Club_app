@@ -334,4 +334,69 @@ class TrainingVisibilityAndInvitationTest extends TestCase
         $this->assertEmpty(collect($syncBAfter->json('trainings'))->where('name', 'Junior Elite Camp'));
         $this->assertEmpty(collect($syncBAfter->json('trainingInvites'))->where('memberId', $memberB->id));
     }
+
+    public function test_sent_unaccepted_invitation_creates_and_ensures_attendance_date_without_allowing_refunds()
+    {
+        $this->actingAs($this->admin)->postJson('/api/trainings', [
+            'name' => 'Attendance Before Accept Camp',
+            'startDate' => '2026-12-01 10:00:00',
+            'endDate' => '2026-12-01 11:00:00',
+            'repeatWeeks' => 2,
+            'repeatMonths' => 1,
+            'slots' => 10,
+            'duration' => '1 hour',
+            'fees' => 50,
+            'coach' => 'Coach Lee',
+            'location' => 'Main Hall',
+            'targetType' => 'junior',
+        ])->assertStatus(201);
+
+        $sessions = Training::orderBy('start_date', 'asc')->get();
+        $week1 = $sessions[0];
+        $week2 = $sessions[1];
+
+        // Admin sends invitation ONLY for week1 via update-member-invitation (status: open)
+        $this->actingAs($this->admin)->postJson("/api/trainings/{$week1->id}/update-member-invitation", [
+            'memberId' => $this->juniorMember->id,
+            'sessionIds' => [$week1->id],
+        ])->assertOk();
+
+        // TrainingDate is created for week1 (open) and NOT for week2 (unselected)
+        $week1Date = TrainingDate::where('training_id', $week1->id)->where('member_id', $this->juniorMember->id)->first();
+        $this->assertNotNull($week1Date);
+        $this->assertNull(TrainingDate::where('training_id', $week2->id)->where('member_id', $this->juniorMember->id)->first());
+
+        // Legacy scenario: if an open invitation lacks a TrainingDate row, ensureDate creates it;
+        // unselected/pending sessions are rejected.
+        $week1Date->delete();
+        $this->actingAs($this->admin)->postJson('/api/training-dates/ensure', [
+            'trainingId' => $week2->id,
+            'memberId' => $this->juniorMember->id,
+        ])->assertStatus(422);
+
+        $ensureRes = $this->actingAs($this->admin)->postJson('/api/training-dates/ensure', [
+            'trainingId' => $week1->id,
+            'memberId' => $this->juniorMember->id,
+        ]);
+        $ensureRes->assertOk();
+        $ensuredId = $ensureRes->json('id');
+
+        // Admin can mark Present and Absent (No Refund) for open/yet-to-accept member,
+        // while half/full refund stays rejected until accepted/paid.
+        $this->actingAs($this->admin)->patchJson("/api/training-dates/{$ensuredId}/attendance", [
+            'attended' => true,
+        ])->assertOk()->assertJson(['attended' => true]);
+
+        $this->actingAs($this->admin)->patchJson("/api/training-dates/{$ensuredId}/attendance", [
+            'attended' => false,
+        ])->assertOk()->assertJson(['attended' => false]);
+
+        $this->actingAs($this->admin)->postJson("/api/training-dates/{$ensuredId}/process-refund", [
+            'refundType' => 'full',
+        ])->assertStatus(422);
+
+        $this->actingAs($this->admin)->postJson("/api/training-dates/{$ensuredId}/process-refund", [
+            'refundType' => 'none',
+        ])->assertOk();
+    }
 }
