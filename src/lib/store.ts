@@ -228,6 +228,7 @@ interface State {
   respondTraining: (inviteId: string, status: "accepted" | "declined") => Promise<void>;
   respondTrainingBulk: (inviteIds: string[], status: "accepted" | "declined") => Promise<void>;
   markAttendance: (dateId: string, attended: boolean) => Promise<void>;
+  ensureTrainingDate: (trainingId: string, memberId: string) => Promise<TrainingDate>;
   updateMemberTrainingInvitation: (
     trainingId: string,
     memberId: string,
@@ -1441,6 +1442,13 @@ export const useStore = create<State>((set, get) => ({
       attended,
     });
     await get().syncData();
+  },
+
+  ensureTrainingDate: async (trainingId, memberId) => {
+    return api.post<TrainingDate>(`/training-dates/ensure`, {
+      trainingId,
+      memberId,
+    });
   },
 
   updateMemberTrainingInvitation: async (trainingId, memberId, sessionIds, forceAccept = false) => {

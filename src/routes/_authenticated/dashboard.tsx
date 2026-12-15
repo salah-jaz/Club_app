@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, type ReactNode } from "react";
 import { useCurrentUser, useStore } from "@/lib/store";
+import { useMemberPlayScheduleAccess } from "@/lib/permissions";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/PageHeader";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -461,6 +462,7 @@ function Dashboard() {
   const user = useCurrentUser()!;
   const s = useStore();
   const now = useNow();
+  const hasPlayScheduleAccess = useMemberPlayScheduleAccess();
   const myMembers = s.members.filter((m) => m.userId === user.id);
   const totalCredit = myMembers.reduce((t, m) => t + m.credit, 0);
   const pendingUsers = s.users.filter((u) => u.status === "created").length;
@@ -551,7 +553,9 @@ function Dashboard() {
         <>
           <HeaderQuickAction to="/members" icon={Users} label="Members" />
           <HeaderQuickAction to="/credits" icon={Wallet} label="Request credit" />
-          <HeaderQuickAction to="/events" icon={CalendarDays} label="Play Schedules" />
+          {hasPlayScheduleAccess && (
+            <HeaderQuickAction to="/events" icon={CalendarDays} label="Play Schedules" />
+          )}
           <HeaderQuickAction to="/transactions" icon={Wallet} label="Transactions" />
         </>
       )}
@@ -627,18 +631,20 @@ function Dashboard() {
               isNumeric={false}
               to="/credits"
             />
-            <Stat
-              label="Total play schedules"
-              value={myInvites.length}
-              icon={CalendarDays}
-              index={2}
-              to="/events"
-            />
+            {hasPlayScheduleAccess && (
+              <Stat
+                label="Total play schedules"
+                value={myInvites.length}
+                icon={CalendarDays}
+                index={2}
+                to="/events"
+              />
+            )}
             <Stat
               label="Trainings"
               value={s.uniqueTrainingsCount}
               icon={GraduationCap}
-              index={3}
+              index={hasPlayScheduleAccess ? 3 : 2}
               to="/training"
             />
           </>
@@ -678,20 +684,22 @@ function Dashboard() {
       </motion.div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        <ScheduleListCard
-          title="Upcoming Play Schedules"
-          schedules={upcomingPlaySessions}
-          holidays={s.holidays ?? []}
-          emptyTitle="No play schedules scheduled"
-          emptyDescription="Released and later schedules will appear here."
-          emptyCtaLabel={user.role === "admin" ? "Create a schedule" : undefined}
-          emptyCtaTo={user.role === "admin" ? "/schedules" : undefined}
-          viewAllTo={user.role === "admin" ? "/schedules" : "/events"}
-          viewAllLabel="View All"
-          myMembers={myMembers}
-          playInvites={s.playInvites}
-          isMemberRole={user.role === "member"}
-        />
+        {(user.role !== "member" || hasPlayScheduleAccess) && (
+          <ScheduleListCard
+            title="Upcoming Play Schedules"
+            schedules={upcomingPlaySessions}
+            holidays={s.holidays ?? []}
+            emptyTitle="No play schedules scheduled"
+            emptyDescription="Released and later schedules will appear here."
+            emptyCtaLabel={user.role === "admin" ? "Create a schedule" : undefined}
+            emptyCtaTo={user.role === "admin" ? "/schedules" : undefined}
+            viewAllTo={user.role === "admin" ? "/schedules" : "/events"}
+            viewAllLabel="View All"
+            myMembers={myMembers}
+            playInvites={s.playInvites}
+            isMemberRole={user.role === "member"}
+          />
+        )}
 
         <TrainingListCard
           title={

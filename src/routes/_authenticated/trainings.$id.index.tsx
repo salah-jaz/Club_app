@@ -71,6 +71,9 @@ function TrainingPage() {
   // Refund dialog state — Absent opens this; user picks refund type then confirms
   const [refundDialog, setRefundDialog] = useState<{
     dateId: string;
+    trainingId?: string;
+    memberId?: string;
+    canRefund: boolean;
     memberName: string;
     dateFormatted: string;
     weeklyFee: number;
@@ -424,9 +427,15 @@ function TrainingPage() {
     memberName: string,
     dateFormatted: string,
     weeklyFee: number,
+    canRefund = true,
+    trainingId?: string,
+    memberId?: string,
   ) => {
     setRefundDialog({
       dateId,
+      trainingId,
+      memberId,
+      canRefund,
       memberName,
       dateFormatted,
       weeklyFee,
@@ -438,8 +447,11 @@ function TrainingPage() {
     if (!refundDialog) return;
     setProcessingRefund(true);
     try {
-      await s.markAttendance(refundDialog.dateId, false);
-      await s.processTrainingRefund(refundDialog.dateId, refundDialog.refundType);
+      const targetDateId = refundDialog.dateId
+        ? refundDialog.dateId
+        : (await s.ensureTrainingDate(refundDialog.trainingId!, refundDialog.memberId!)).id;
+      await s.markAttendance(targetDateId, false);
+      await s.processTrainingRefund(targetDateId, refundDialog.refundType);
       const typeLabel =
         refundDialog.refundType === "half"
           ? "50% Refund"
@@ -458,6 +470,8 @@ function TrainingPage() {
   const handleMarkPresent = (
     dateRec: {
       id: string;
+      trainingId?: string;
+      memberId?: string;
       refundStatus?: "none" | "half" | "full" | null;
       refundAmount?: number | null;
     },
@@ -469,7 +483,10 @@ function TrainingPage() {
 
     const runPresent = async () => {
       try {
-        await s.markAttendance(dateRec.id, true);
+        const targetDateId = dateRec.id
+          ? dateRec.id
+          : (await s.ensureTrainingDate(dateRec.trainingId!, dateRec.memberId!)).id;
+        await s.markAttendance(targetDateId, true);
         toast.success(
           refundStatus === "half" || refundStatus === "full"
             ? `Marked Present for ${memberName}. Refund of ${fmtMoney(refundAmount)} was reversed.`
@@ -888,29 +905,36 @@ function TrainingPage() {
                         "border-emerald-500/30 data-[active=true]:border-emerald-400/60 data-[active=true]:bg-emerald-500/15",
                     },
                   ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.type}
-                    type="button"
-                    data-active={refundDialog.refundType === opt.type}
-                    onClick={() => setRefundDialog({ ...refundDialog, refundType: opt.type })}
-                    className={cn(
-                      "w-full flex items-center justify-between gap-2 px-3 py-3 rounded-lg border text-left cursor-pointer transition-colors",
-                      opt.className,
-                    )}
-                  >
-                    <span className="font-semibold text-[13px] text-[#F1F0EE]">{opt.label}</span>
-                    <span className="font-mono text-[12px] text-[#C4D4CF]">
-                      {fmtMoney(opt.amount)}
-                    </span>
-                  </button>
-                ))}
+                ).map((opt) => {
+                  const optDisabled = !refundDialog.canRefund && opt.type !== "none";
+                  return (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      disabled={optDisabled}
+                      data-active={refundDialog.refundType === opt.type}
+                      onClick={() => setRefundDialog({ ...refundDialog, refundType: opt.type })}
+                      className={cn(
+                        "w-full flex items-center justify-between gap-2 px-3 py-3 rounded-lg border text-left transition-colors",
+                        optDisabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer",
+                        opt.className,
+                      )}
+                    >
+                      <span className="font-semibold text-[13px] text-[#F1F0EE]">{opt.label}</span>
+                      <span className="font-mono text-[12px] text-[#C4D4CF]">
+                        {fmtMoney(opt.amount)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
               <p className="text-[11px] text-[#8A8A98] font-light leading-relaxed">
-                {refundDialog.refundType === "none"
-                  ? "Marked Absent with no wallet credit. Refund choice is locked after confirm."
-                  : "Credits are added to the wallet immediately. Refund choice is locked after confirm."}
+                {!refundDialog.canRefund
+                  ? "Invitation is not yet accepted/paid — only No Refund is available."
+                  : refundDialog.refundType === "none"
+                    ? "Marked Absent with no wallet credit. Refund choice is locked after confirm."
+                    : "Credits are added to the wallet immediately. Refund choice is locked after confirm."}
               </p>
             </div>
           )}
@@ -1891,14 +1915,18 @@ function TrainingPage() {
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              {/* Mobile cards (< md) — enrolled members only, touch-friendly layout */}
+              {/* Mobile cards (< md) — sent & accepted members, touch-friendly layout */}
               <div className="block md:hidden p-3 space-y-3">
                 {(() => {
+                  const isSentOrAccepted = (status?: string) =>
+                    status === "accepted" || status === "open" || status === "waiting";
                   const enrolledMembers = filteredEligibleMembers.filter((m) =>
                     monthSessions.some((ms) =>
                       s.trainingInvites.some(
                         (i) =>
-                          i.trainingId === ms.id && i.memberId === m.id && i.status === "accepted",
+                          i.trainingId === ms.id &&
+                          i.memberId === m.id &&
+                          isSentOrAccepted(i.status),
                       ),
                     ),
                   );
@@ -1922,8 +1950,8 @@ function TrainingPage() {
                   if (enrolledMembers.length === 0) {
                     return (
                       <div className="text-center text-[#4A5E58] py-10 font-light text-[13px] px-2">
-                        No accepted invitations yet. Force Accept or wait for members to accept on
-                        the Invitations tab.
+                        No invitations sent yet. Send invitations or Force Accept on the Invitations
+                        tab.
                       </div>
                     );
                   }
@@ -1938,23 +1966,34 @@ function TrainingPage() {
                       : null;
                     const baseMemberWeekFee =
                       applyMemberFee(t.fees, m, discountsFromStore(s)) / repeatWeeks;
+                    const memberStatus = getMemberStatus(m.id);
 
                     return (
                       <div
                         key={m.id}
                         className="rounded-xl bg-[#0C0F0E] border border-[rgba(255,255,255,0.08)] overflow-hidden"
                       >
-                        <div className="px-3.5 py-3 border-b border-white/[0.06] bg-[#131916]/80">
-                          <div className="font-semibold text-[#F1F0EE] text-[14px]">
-                            {memberName}
-                          </div>
-                          {m.memberType === "junior" && m.grade && (
-                            <div className="text-[11px] text-[#8A8A98] mt-0.5">Grade {m.grade}</div>
-                          )}
-                          {m.memberType === "junior" && parentName && (
-                            <div className="text-[11px] text-[#8A8A98] mt-0.5">
-                              Parent {parentName}
+                        <div className="px-3.5 py-3 border-b border-white/[0.06] bg-[#131916]/80 flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-[#F1F0EE] text-[14px]">
+                              {memberName}
                             </div>
+                            {m.memberType === "junior" && m.grade && (
+                              <div className="text-[11px] text-[#8A8A98] mt-0.5">
+                                Grade {m.grade}
+                              </div>
+                            )}
+                            {m.memberType === "junior" && parentName && (
+                              <div className="text-[11px] text-[#8A8A98] mt-0.5">
+                                Parent {parentName}
+                              </div>
+                            )}
+                          </div>
+                          {!memberStatus.isAccepted && memberStatus.isSentYetToAccept && (
+                            <StatusBadge
+                              kind={memberStatus.kind}
+                              status={memberStatus.statusValue as any}
+                            />
                           )}
                         </div>
 
@@ -1964,11 +2003,12 @@ function TrainingPage() {
                               (i) => i.trainingId === ms.id && i.memberId === m.id,
                             );
                             const isAccepted = inv?.status === "accepted";
+                            const isInvited = isSentOrAccepted(inv?.status);
                             const dateRec = s.trainingDates.find(
                               (d) => d.trainingId === ms.id && d.memberId === m.id,
                             );
 
-                            if (!isAccepted) {
+                            if (!isInvited) {
                               return null;
                             }
 
@@ -1993,8 +2033,11 @@ function TrainingPage() {
                                       title="Present"
                                       aria-label="Present"
                                       onClick={() => {
-                                        if (dateRec)
-                                          handleMarkPresent(dateRec, memberName, dateLabel);
+                                        handleMarkPresent(
+                                          dateRec ?? { id: "", trainingId: ms.id, memberId: m.id },
+                                          memberName,
+                                          dateLabel,
+                                        );
                                       }}
                                       className={cn(
                                         "size-10 rounded-lg border flex items-center justify-center cursor-pointer transition-all",
@@ -2010,12 +2053,15 @@ function TrainingPage() {
                                       title="Absent"
                                       aria-label="Absent"
                                       onClick={() => {
-                                        if (!dateRec || refundLocked) return;
+                                        if (refundLocked) return;
                                         openAbsentRefundDialog(
-                                          dateRec.id,
+                                          dateRec?.id ?? "",
                                           memberName,
                                           dateLabel,
                                           baseMemberWeekFee,
+                                          isAccepted,
+                                          ms.id,
+                                          m.id,
                                         );
                                       }}
                                       className={cn(
@@ -2080,13 +2126,15 @@ function TrainingPage() {
                   </TableHeader>
                   <TableBody>
                     {(() => {
+                      const isSentOrAccepted = (status?: string) =>
+                        status === "accepted" || status === "open" || status === "waiting";
                       const enrolledMembers = filteredEligibleMembers.filter((m) =>
                         monthSessions.some((ms) =>
                           s.trainingInvites.some(
                             (i) =>
                               i.trainingId === ms.id &&
                               i.memberId === m.id &&
-                              i.status === "accepted",
+                              isSentOrAccepted(i.status),
                           ),
                         ),
                       );
@@ -2124,8 +2172,8 @@ function TrainingPage() {
                               colSpan={monthSessions.length + 1}
                               className="text-center text-[#4A5E58] py-10 font-light text-[13px] px-2"
                             >
-                              No accepted invitations yet. Force Accept or wait for members to
-                              accept on the Invitations tab.
+                              No invitations sent yet. Send invitations or Force Accept on the
+                              Invitations tab.
                             </TableCell>
                           </TableRow>
                         );
@@ -2141,6 +2189,7 @@ function TrainingPage() {
                           : null;
                         const baseMemberWeekFee =
                           applyMemberFee(t.fees, m, discountsFromStore(s)) / repeatWeeks;
+                        const memberStatus = getMemberStatus(m.id);
 
                         return (
                           <TableRow
@@ -2148,7 +2197,15 @@ function TrainingPage() {
                             className="border-b border-[rgba(255,255,255,0.04)] hover:bg-white/[0.02] transition-colors"
                           >
                             <TableCell className="font-semibold text-[#F1F0EE] text-[13px] px-5 py-4 min-w-[160px]">
-                              <div>{memberName}</div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span>{memberName}</span>
+                                {!memberStatus.isAccepted && memberStatus.isSentYetToAccept && (
+                                  <StatusBadge
+                                    kind={memberStatus.kind}
+                                    status={memberStatus.statusValue as any}
+                                  />
+                                )}
+                              </div>
                               {m.memberType === "junior" && m.grade && (
                                 <div className="text-[11px] text-[#8A8A98] font-light">
                                   Grade {m.grade}
@@ -2170,6 +2227,7 @@ function TrainingPage() {
                                 (i) => i.trainingId === ms.id && i.memberId === m.id,
                               );
                               const isAccepted = inv?.status === "accepted";
+                              const isInvited = isSentOrAccepted(inv?.status);
                               const isPresent = dateRec?.attended === true;
                               const isAbsent = dateRec?.attended === false;
                               const refundStatus = dateRec?.refundStatus;
@@ -2179,7 +2237,7 @@ function TrainingPage() {
                                 refundStatus === "full";
                               const dateLabel = formattedDatePill(ms.startDate);
 
-                              if (!isAccepted) {
+                              if (!isInvited) {
                                 return (
                                   <TableCell
                                     key={ms.id}
@@ -2188,7 +2246,7 @@ function TrainingPage() {
                                     <div className="flex flex-col items-center justify-center h-full gap-1 text-[#8A8A98]">
                                       <span
                                         className="inline-flex items-center gap-1 text-[11px] bg-white/[0.03] px-2 py-1 rounded-md border border-white/[0.05]"
-                                        title="Not Included in Accepted Invitation"
+                                        title="Not Included in Invitation"
                                       >
                                         <Lock className="size-3" /> Not included
                                       </span>
@@ -2209,8 +2267,15 @@ function TrainingPage() {
                                         title="Present"
                                         aria-label="Present"
                                         onClick={() => {
-                                          if (dateRec)
-                                            handleMarkPresent(dateRec, memberName, dateLabel);
+                                          handleMarkPresent(
+                                            dateRec ?? {
+                                              id: "",
+                                              trainingId: ms.id,
+                                              memberId: m.id,
+                                            },
+                                            memberName,
+                                            dateLabel,
+                                          );
                                         }}
                                         className={cn(
                                           "size-9 rounded-lg border flex items-center justify-center cursor-pointer transition-all",
@@ -2226,12 +2291,15 @@ function TrainingPage() {
                                         title="Absent"
                                         aria-label="Absent"
                                         onClick={() => {
-                                          if (!dateRec || refundLocked) return;
+                                          if (refundLocked) return;
                                           openAbsentRefundDialog(
-                                            dateRec.id,
+                                            dateRec?.id ?? "",
                                             memberName,
                                             dateLabel,
                                             baseMemberWeekFee,
+                                            isAccepted,
+                                            ms.id,
+                                            m.id,
                                           );
                                         }}
                                         className={cn(

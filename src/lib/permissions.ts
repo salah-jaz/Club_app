@@ -1,4 +1,5 @@
 import { useStore } from "./store";
+import type { Member, User } from "./types";
 
 const CRUD_ACTIONS = ["view", "create", "edit", "delete"] as const;
 
@@ -101,6 +102,32 @@ export function useCanModule(module: string): boolean {
     CRUD_ACTIONS.some((action) => perms.includes(`${module}.${action}`)) ||
     perms.some((p) => p.startsWith(`${module}.`))
   );
+}
+
+/**
+ * Play Schedules are only visible in member login when Club membership is enabled
+ * (on the adult account holder or a play-eligible junior in the family).
+ */
+export function memberHasPlayScheduleAccess(
+  user: Pick<User, "id" | "role"> | null | undefined,
+  members: Member[],
+): boolean {
+  if (!user || user.role !== "member") return false;
+  const myAdultIds = new Set(
+    members.filter((m) => m.userId === user.id && m.memberType === "adult").map((m) => m.id),
+  );
+  const familyMembers = members.filter(
+    (m) => m.userId === user.id || (m.parentMemberId && myAdultIds.has(m.parentMemberId)),
+  );
+  return familyMembers.some((m) =>
+    m.memberType === "junior" ? Boolean(m.membership && m.playEligible) : Boolean(m.membership),
+  );
+}
+
+export function useMemberPlayScheduleAccess(): boolean {
+  const user = useStore((s) => s.currentUser);
+  const members = useStore((s) => s.members);
+  return memberHasPlayScheduleAccess(user, members);
 }
 
 export function moduleForPath(pathname: string): string | null {

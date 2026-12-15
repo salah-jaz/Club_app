@@ -28,12 +28,12 @@ export type TxnReportFilters = {
 };
 
 export const EXPENSE_CATEGORIES = [
-  "Equipment",
-  "Guest Fee",
+  "Equipment(shuttle,etc..)",
   "Penalty",
   "Merchandise",
   "Facility",
-  "Coaching",
+  "Coaching fee",
+  "Sports hall rent",
   "Other",
 ] as const;
 

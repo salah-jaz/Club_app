@@ -128,6 +128,7 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
     Route::post('/training-invitations/respond-bulk', [TrainingController::class, 'respondBulk']);
     Route::post('/training-invitations/{id}/respond', [TrainingController::class, 'respondInvitation']);
     Route::get('/training-dates', [TrainingController::class, 'listDates']);
+    Route::post('/training-dates/ensure', [TrainingController::class, 'ensureDate']);
     Route::patch('/training-dates/{id}/attendance', [TrainingController::class, 'markAttendance']);
     Route::post('/training-dates/{id}/process-refund', [TrainingController::class, 'processRefund']);
 
