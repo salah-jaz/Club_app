@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\MemberController;
 use App\Http\Controllers\Api\CreditRequestController;
+use App\Http\Controllers\Api\ExpenseCategoryController;
 use App\Http\Controllers\Api\TransactionController;
 use App\Http\Controllers\Api\PlayScheduleController;
 use App\Http\Controllers\Api\TrainingController;
@@ -84,6 +85,11 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
     // Transactions
     Route::get('/transactions', [TransactionController::class, 'index']);
     Route::delete('/transactions/{id}', [TransactionController::class, 'destroy']);
+
+    // Expense Categories
+    Route::get('/expense-categories', [ExpenseCategoryController::class, 'index']);
+    Route::post('/expense-categories', [ExpenseCategoryController::class, 'store']);
+    Route::delete('/expense-categories/{id}', [ExpenseCategoryController::class, 'destroy']);
 
     // Play Schedules & Rotations
     Route::get('/schedules/upcoming-play-sessions', [PlayScheduleController::class, 'upcomingDashboardPlaySessions']);
