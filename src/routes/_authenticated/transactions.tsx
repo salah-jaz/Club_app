@@ -34,18 +34,16 @@ import {
   CircleDollarSign,
   TrendingDown,
 } from "lucide-react";
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
+import { api } from "@/lib/api";
+import {
+  ExpenseCategoryCombobox,
+  type ExpenseCategoryItem,
+} from "@/components/ExpenseCategoryCombobox";
 import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { motion } from "framer-motion";
@@ -79,8 +77,6 @@ import {
   useReportDialog,
 } from "@/components/ReportDialog";
 import {
-  EXPENSE_CATEGORIES,
-  type ExpenseCategory,
   type TxnReportCategory,
   type TxnReportType,
   downloadTransactionsCsv,
@@ -243,12 +239,37 @@ function Txns() {
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [expenseMemberId, setExpenseMemberId] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
-  const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>("Other");
+  const [expenseCategory, setExpenseCategory] = useState("");
+  const [expenseCategoryError, setExpenseCategoryError] = useState<string | null>(null);
+  const [expenseCategories, setExpenseCategories] = useState<ExpenseCategoryItem[]>([]);
+  const [expenseCategoriesLoading, setExpenseCategoriesLoading] = useState(false);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<number | null>(null);
+  const [quickAddCategoryOpen, setQuickAddCategoryOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newCategoryError, setNewCategoryError] = useState<string | null>(null);
+  const [savingNewCategory, setSavingNewCategory] = useState(false);
   const [expenseReason, setExpenseReason] = useState("");
   const [expenseReasonError, setExpenseReasonError] = useState<string | null>(null);
   const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [expenseSubmitting, setExpenseSubmitting] = useState(false);
   const report = useReportDialog();
+
+  const loadExpenseCategories = useCallback(async () => {
+    if (!canAddExpense) return;
+    setExpenseCategoriesLoading(true);
+    try {
+      const list = await api.get<ExpenseCategoryItem[]>("/expense-categories");
+      setExpenseCategories(Array.isArray(list) ? list : []);
+    } catch {
+      // Keep current list if fetch fails
+    } finally {
+      setExpenseCategoriesLoading(false);
+    }
+  }, [canAddExpense]);
+
+  useEffect(() => {
+    void loadExpenseCategories();
+  }, [loadExpenseCategories]);
 
   const resetFilters = () => {
     setSearchTerm("");
@@ -420,16 +441,91 @@ function Txns() {
   const openExpenseDialog = () => {
     if (!canAddExpense) return;
     setExpenseAmount("");
-    setExpenseCategory("Other");
+    setExpenseCategory("");
+    setExpenseCategoryError(null);
     setExpenseReason("");
     setExpenseReasonError(null);
     setExpenseDate(new Date().toISOString().slice(0, 10));
     setExpenseOpen(true);
+    void loadExpenseCategories();
+  };
+
+  const openQuickAddCategoryDialog = () => {
+    setNewCategoryName("");
+    setNewCategoryError(null);
+    setQuickAddCategoryOpen(true);
+  };
+
+  const submitQuickAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) {
+      setNewCategoryError("Category name is required.");
+      return;
+    }
+    if (trimmed.length > 120) {
+      setNewCategoryError("Category name must not exceed 120 characters.");
+      return;
+    }
+    if (expenseCategories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      setNewCategoryError("Category already exists.");
+      return;
+    }
+
+    setSavingNewCategory(true);
+    setNewCategoryError(null);
+    try {
+      const created = await api.post<ExpenseCategoryItem>("/expense-categories", {
+        name: trimmed,
+      });
+      setExpenseCategories((prev) =>
+        [...prev, created].sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+        ),
+      );
+      setExpenseCategory(created.name);
+      setExpenseCategoryError(null);
+      setQuickAddCategoryOpen(false);
+      setNewCategoryName("");
+      toast.success("Category created");
+    } catch (error: unknown) {
+      setNewCategoryError(error instanceof Error ? error.message : "Failed to create category.");
+    } finally {
+      setSavingNewCategory(false);
+    }
+  };
+
+  const handleDeleteExpenseCategory = async (cat: ExpenseCategoryItem) => {
+    setDeletingCategoryId(cat.id);
+    try {
+      await api.delete(`/expense-categories/${cat.id}`);
+      setExpenseCategories((prev) => prev.filter((item) => item.id !== cat.id));
+      if (expenseCategory.trim().toLowerCase() === cat.name.toLowerCase()) {
+        setExpenseCategory("");
+      }
+      toast.success("Category deleted");
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Failed to delete category.");
+    } finally {
+      setDeletingCategoryId(null);
+    }
   };
 
   const submitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!expenseAmount) return;
+
+    const trimmedCategory = expenseCategory.trim();
+    if (!trimmedCategory) {
+      setExpenseCategoryError("Category is required.");
+      return;
+    }
+    if (trimmedCategory.length > 120) {
+      setExpenseCategoryError("Category must not exceed 120 characters.");
+      return;
+    }
 
     const trimmedReason = expenseReason.trim();
     if (!trimmedReason) {
@@ -446,13 +542,15 @@ function Txns() {
     }
 
     setExpenseSubmitting(true);
+    setExpenseCategoryError(null);
     setExpenseReasonError(null);
     try {
-      const reason = formatExpenseReason(expenseCategory, trimmedReason);
+      const reason = formatExpenseReason(trimmedCategory, trimmedReason);
       await s.requestCredit(undefined, parseFloat(expenseAmount), expenseDate, "expense", reason);
       toast.success("Expense recorded");
       setExpenseOpen(false);
       setExpenseAmount("");
+      setExpenseCategory("");
       setExpenseReason("");
     } catch (error: any) {
       if (error.response?.data?.errors?.reason?.[0]) {
@@ -1029,21 +1127,36 @@ function Txns() {
               <Label className="text-[11px] font-medium text-[#8A8A98] uppercase tracking-[0.08em]">
                 Category <span className="text-[#EF4444]">*</span>
               </Label>
-              <Select
-                value={expenseCategory}
-                onValueChange={(v) => setExpenseCategory(v as ExpenseCategory)}
-              >
-                <SelectTrigger className="bg-[#0C0F0E] border-[rgba(255,255,255,0.06)] text-[#F1F0EE] h-[38px] cursor-pointer">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="bg-[#1A2120] border-[rgba(255,255,255,0.10)] text-[#F1F0EE]">
-                  {EXPENSE_CATEGORIES.map((cat) => (
-                    <SelectItem key={cat} value={cat} className="text-sm">
-                      {cat}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <ExpenseCategoryCombobox
+                    categories={expenseCategories}
+                    value={expenseCategory}
+                    onValueChange={(val) => {
+                      setExpenseCategory(val);
+                      if (expenseCategoryError) setExpenseCategoryError(null);
+                    }}
+                    onDeleteCategory={handleDeleteExpenseCategory}
+                    deletingId={deletingCategoryId}
+                    loading={expenseCategoriesLoading}
+                    error={Boolean(expenseCategoryError)}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={openQuickAddCategoryDialog}
+                  title="Quick add category"
+                  aria-label="Quick add category"
+                  className="h-[38px] w-[38px] shrink-0 bg-[#0C0F0E] border-[rgba(255,255,255,0.06)] hover:bg-[#1A2120] text-[#F1F0EE] cursor-pointer"
+                >
+                  <Plus className="size-4" />
+                </Button>
+              </div>
+              {expenseCategoryError && (
+                <p className="text-xs text-[#EF4444] mt-1 font-medium">{expenseCategoryError}</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label className="text-[11px] font-medium text-[#8A8A98] uppercase tracking-[0.08em]">
@@ -1107,6 +1220,60 @@ function Txns() {
                 disabled={expenseSubmitting}
               >
                 {expenseSubmitting ? "Saving…" : "Add expense"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={quickAddCategoryOpen} onOpenChange={setQuickAddCategoryOpen}>
+        <DialogContent className="bg-[#131916] border-[rgba(255,255,255,0.10)] text-[#F1F0EE] sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-[#F1F0EE]">Quick add category</DialogTitle>
+            <DialogDescription className="text-[#8A8A98]">
+              Create a new expense category for the dropdown.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitQuickAddCategory} className="space-y-4">
+            <div className="space-y-2">
+              <Label className="text-[11px] font-medium text-[#8A8A98] uppercase tracking-[0.08em]">
+                Category Name <span className="text-[#EF4444]">*</span>
+              </Label>
+              <Input
+                type="text"
+                autoFocus
+                maxLength={120}
+                value={newCategoryName}
+                onChange={(e) => {
+                  setNewCategoryName(e.target.value);
+                  if (newCategoryError) setNewCategoryError(null);
+                }}
+                placeholder="e.g. Sports hall rent"
+                className={cn(
+                  "bg-[#0C0F0E] border-[rgba(255,255,255,0.06)] text-[#F1F0EE] h-[38px]",
+                  newCategoryError && "border-[#EF4444] focus-visible:ring-[#EF4444]",
+                )}
+              />
+              {newCategoryError && (
+                <p className="text-xs text-[#EF4444] mt-1 font-medium">{newCategoryError}</p>
+              )}
+            </div>
+            <DialogFooter className="gap-2 sm:gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="btn-premium-outline cursor-pointer"
+                onClick={() => setQuickAddCategoryOpen(false)}
+                disabled={savingNewCategory}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="btn-premium-solid cursor-pointer"
+                disabled={savingNewCategory}
+              >
+                {savingNewCategory ? "Adding…" : "Add category"}
               </Button>
             </DialogFooter>
           </form>

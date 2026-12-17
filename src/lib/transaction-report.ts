@@ -39,9 +39,9 @@ export const EXPENSE_CATEGORIES = [
 
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 
-export function formatExpenseReason(category: ExpenseCategory, reason: string): string {
+export function formatExpenseReason(category: string, reason: string): string {
   const trimmed = reason.trim();
-  return `[${category}] ${trimmed}`;
+  return `[${category.trim()}] ${trimmed}`;
 }
 
 export function categoryLabel(source: ReturnType<typeof txnSource>): string {
