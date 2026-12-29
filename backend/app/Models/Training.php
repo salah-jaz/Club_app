@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 /**
  * @property string $id
@@ -24,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $target_type
  * @property bool $is_group_training
  * @property array|null $league_group_ids
+ * @property array|null $group_member_ids
  * @property \Illuminate\Support\Carbon|null $created_at
  * @property \Illuminate\Support\Carbon|null $updated_at
  */
@@ -51,6 +53,7 @@ class Training extends Model
         'target_type',
         'is_group_training',
         'league_group_ids',
+        'group_member_ids',
     ];
 
     protected $casts = [
@@ -61,6 +64,7 @@ class Training extends Model
         'fees' => 'float',
         'is_group_training' => 'boolean',
         'league_group_ids' => 'array',
+        'group_member_ids' => 'array',
     ];
 
     public function trainingInvitations(): HasMany
@@ -78,51 +82,89 @@ class Training extends Model
         return $this->hasMany(TrainingUpdateRequest::class);
     }
 
-    public function getSlotsAttribute($value): int
+    /**
+     * Resolve unique active member IDs belonging to the given league groups.
+     */
+    public static function resolveActiveMemberIdsForGroups(array $groupIds, string $targetType): array
     {
-        $rosterCapacity = $this->resolveGroupRosterCapacity();
-        if ($rosterCapacity !== null) {
-            return $rosterCapacity;
+        $cleanGroupIds = array_values(array_unique(array_filter(
+            $groupIds,
+            fn ($id) => is_string($id) && $id !== ''
+        )));
+
+        if (empty($cleanGroupIds)) {
+            return [];
         }
 
-        return (int) $value;
+        $memberIds = DB::table('league_group_member')
+            ->whereIn('league_group_id', $cleanGroupIds)
+            ->pluck('member_id')
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($memberIds)) {
+            return [];
+        }
+
+        return Member::where('member_type', strtolower($targetType))
+            ->where('status', 'active')
+            ->whereIn('id', $memberIds)
+            ->pluck('id')
+            ->unique()
+            ->values()
+            ->all();
     }
 
     /**
-     * Live enrollment capacity for group training programs.
+     * Effective group roster for this training program.
      *
-     * Always mirrors the current active roster (including phase-finished weekly
-     * sessions) so UI and month bulk-accept stay aligned after roster growth.
-     * Terminal program statuses keep the persisted slots column instead.
+     * Uses the creation-time snapshot (group_member_ids) so subsequent edits to
+     * the group never add or remove members from already-created trainings.
+     * Falls back to live group members unioned with existing invitations/dates
+     * only for legacy rows where group_member_ids is still null.
      */
-    public function resolveGroupRosterCapacity(): ?int
+    public function effectiveGroupMemberIds(): ?array
     {
-        if (!$this->is_group_training || empty($this->league_group_ids)) {
+        if (!$this->is_group_training) {
             return null;
         }
 
-        if (in_array($this->status, ['closed', 'finished', 'cancelled'], true)) {
-            return null;
+        if (is_array($this->group_member_ids)) {
+            return array_values(array_unique(array_filter(
+                $this->group_member_ids,
+                fn ($id) => is_string($id) && $id !== ''
+            )));
         }
 
         $groupIds = is_array($this->league_group_ids)
             ? $this->league_group_ids
             : (is_string($this->league_group_ids) ? (json_decode($this->league_group_ids, true) ?? []) : []);
 
-        if (empty($groupIds)) {
-            return null;
-        }
+        $ids = self::resolveActiveMemberIdsForGroups($groupIds, $this->target_type ?? 'junior');
 
-        $memberIds = \Illuminate\Support\Facades\DB::table('league_group_member')
-            ->whereIn('league_group_id', $groupIds)
-            ->pluck('member_id')
-            ->unique()
-            ->values()
+        $parentId = $this->parent_id ?: $this->id;
+        $month = $this->start_date ? \Carbon\Carbon::parse($this->start_date)->format('Y-m') : null;
+        $monthSessionIds = self::where('parent_id', $parentId)
+            ->orWhere('id', $parentId)
+            ->get(['id', 'start_date'])
+            ->filter(fn (self $s) => $month === null || ($s->start_date && \Carbon\Carbon::parse($s->start_date)->format('Y-m') === $month))
+            ->pluck('id')
             ->all();
 
-        return Member::where('member_type', $this->target_type ?? 'junior')
-            ->where('status', 'active')
-            ->whereIn('id', $memberIds)
-            ->count();
+        if (!empty($monthSessionIds)) {
+            $invMemberIds = TrainingInvitation::whereIn('training_id', $monthSessionIds)
+                ->pluck('member_id')
+                ->all();
+            $dateMemberIds = TrainingDate::whereIn('training_id', $monthSessionIds)
+                ->pluck('member_id')
+                ->all();
+            $ids = array_merge($ids, $invMemberIds, $dateMemberIds);
+        }
+
+        return array_values(array_unique(array_filter(
+            $ids,
+            fn ($id) => is_string($id) && $id !== ''
+        )));
     }
 }

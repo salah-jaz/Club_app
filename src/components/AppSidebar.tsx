@@ -16,6 +16,7 @@ import {
   FileText,
   Swords,
   Database,
+  BarChart3,
 } from "lucide-react";
 import {
   Sidebar,
@@ -64,6 +65,7 @@ export function AppSidebar() {
   const canTransactions = useCanModule("transactions");
   const canApprovals = useCanModule("approvals");
   const canEmailTemplates = useCanModule("email_templates");
+  const canReports = useCanModule("reports");
   const canSettings = useCanModule("settings");
   const canBackups = useCanModule("backups");
   const canAdminManagement = useCanModule("admin_management");
@@ -131,6 +133,7 @@ export function AppSidebar() {
   const adminItems = [
     { to: "/approvals", label: "Approvals", icon: ShieldCheck, show: canApprovals },
     { to: "/email-templates", label: "Email Templates", icon: Inbox, show: canEmailTemplates },
+    { to: "/reports", label: "Overall Report", icon: BarChart3, show: canReports },
     { to: "/settings", label: "Settings", icon: Settings, show: canSettings },
     { to: "/backups", label: "Database Backups", icon: Database, show: canBackups },
     { to: "/admin-management", label: "Club Admin", icon: UserCog, show: canAdminManagement },

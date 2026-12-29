@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\PolicyController;
 use App\Http\Controllers\Api\BackupController;
+use App\Http\Controllers\Api\ReportController;
 use Illuminate\Support\Facades\Route;
 
 // Public auth routes
@@ -179,4 +180,8 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
     Route::post('/backups/{filename}/restore', [BackupController::class, 'restore']);
     Route::get('/backups/{filename}/download', [BackupController::class, 'download']);
     Route::delete('/backups/{filename}', [BackupController::class, 'destroy']);
+
+    // Monthly Reports
+    Route::get('/reports/monthly', [ReportController::class, 'monthly']);
+    Route::get('/reports/monthly/excel', [ReportController::class, 'monthlyExcel']);
 });

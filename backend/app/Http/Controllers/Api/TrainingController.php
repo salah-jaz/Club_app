@@ -153,6 +153,11 @@ class TrainingController extends Controller
         }
 
         $totalSessions = count($sessionDates);
+        $isGroupTraining = $request->boolean('isGroupTraining');
+        $leagueGroupIds = $request->input('leagueGroupIds', []);
+        $groupMemberIds = ($isGroupTraining && !empty($leagueGroupIds))
+            ? Training::resolveActiveMemberIdsForGroups($leagueGroupIds, $targetType)
+            : null;
         $created = [];
 
         foreach ($sessionDates as $index => $sStart) {
@@ -179,8 +184,9 @@ class TrainingController extends Controller
                 'location' => $request->location,
                 'status' => 'created',
                 'target_type' => $targetType,
-                'is_group_training' => $request->boolean('isGroupTraining'),
-                'league_group_ids' => $request->input('leagueGroupIds', []),
+                'is_group_training' => $isGroupTraining,
+                'league_group_ids' => $leagueGroupIds,
+                'group_member_ids' => $groupMemberIds,
             ]);
 
             $created[] = $tr;
@@ -266,6 +272,32 @@ class TrainingController extends Controller
         $durationVal = $request->input('duration') ?: ($tr->duration ?: ($firstSession->duration ?? '1 hour'));
         $feesVal = $request->input('fees') !== null ? (float)$request->input('fees') : ($tr->fees ?? $firstSession->fees ?? 0);
         $targetTypeVal = $request->input('targetType') ? (strtolower($request->input('targetType')) === 'adult' ? 'adult' : 'junior') : ($tr->target_type ?? $firstSession->target_type ?? 'junior');
+
+        // Only refresh the frozen group_member_ids snapshot when the group selection
+        // or target type itself actually changed; editing other fields (date, time,
+        // coach, location, fees, repeat weeks/months) preserves the original snapshot.
+        $oldIsGroup = (bool) $tr->is_group_training;
+        $oldGroupIds = array_values(array_unique(is_array($tr->league_group_ids) ? $tr->league_group_ids : []));
+        sort($oldGroupIds);
+        $oldTargetType = strtolower($tr->target_type ?? 'junior');
+
+        $newIsGroup = $request->has('isGroupTraining') ? $request->boolean('isGroupTraining') : $oldIsGroup;
+        $newGroupIds = $request->has('leagueGroupIds')
+            ? array_values(array_unique(is_array($request->input('leagueGroupIds')) ? $request->input('leagueGroupIds') : []))
+            : $oldGroupIds;
+        sort($newGroupIds);
+
+        $groupSelectionChanged = ($newIsGroup !== $oldIsGroup)
+            || ($newGroupIds !== $oldGroupIds)
+            || ($targetTypeVal !== $oldTargetType);
+
+        if ($groupSelectionChanged) {
+            $groupMemberIdsVal = ($newIsGroup && !empty($newGroupIds))
+                ? Training::resolveActiveMemberIdsForGroups($newGroupIds, $targetTypeVal)
+                : null;
+        } else {
+            $groupMemberIdsVal = $tr->is_group_training ? $tr->group_member_ids : null;
+        }
 
         $parentStart = \Carbon\Carbon::parse($firstSession->start_date);
         $trStart = \Carbon\Carbon::parse($tr->start_date);
@@ -361,8 +393,9 @@ class TrainingController extends Controller
                         'location' => $locationVal,
                         'status' => 'open',
                         'target_type' => $targetTypeVal,
-                        'is_group_training' => $tr->is_group_training,
-                        'league_group_ids' => $tr->league_group_ids,
+                        'is_group_training' => $newIsGroup,
+                        'league_group_ids' => $request->has('leagueGroupIds') ? $request->input('leagueGroupIds', []) : $tr->league_group_ids,
+                        'group_member_ids' => $groupMemberIdsVal,
                     ]);
                 }
             }
@@ -409,6 +442,9 @@ class TrainingController extends Controller
         if ($request->has('leagueGroupIds')) {
             $data['league_group_ids'] = $request->input('leagueGroupIds', []);
         }
+        if ($groupSelectionChanged) {
+            $data['group_member_ids'] = $groupMemberIdsVal;
+        }
 
         $tr->update($data);
 
@@ -451,6 +487,9 @@ class TrainingController extends Controller
             if ($request->has('leagueGroupIds')) {
                 $sItemData['league_group_ids'] = $request->input('leagueGroupIds', []);
             }
+            if ($groupSelectionChanged) {
+                $sItemData['group_member_ids'] = $groupMemberIdsVal;
+            }
             if (empty($sItem->coach) && !empty($coachVal)) {
                 $sItemData['coach'] = $coachVal;
             }
@@ -484,17 +523,12 @@ class TrainingController extends Controller
         $memberIds = $request->input('memberIds', []);
         $targetType = $tr->target_type ?? 'junior';
 
-        if ((bool) $tr->is_group_training && !empty($tr->league_group_ids)) {
-            $memberIds = DB::table('league_group_member')
-                ->whereIn('league_group_id', $tr->league_group_ids)
-                ->pluck('member_id')
-                ->unique()
-                ->values()
-                ->all();
+        if ((bool) $tr->is_group_training && (is_array($tr->group_member_ids) || !empty($tr->league_group_ids))) {
+            $snapshotMemberIds = $tr->effectiveGroupMemberIds() ?? [];
 
             $memberIds = Member::where('member_type', $targetType)
                 ->where('status', 'active')
-                ->whereIn('id', $memberIds)
+                ->whereIn('id', $snapshotMemberIds)
                 ->pluck('id')
                 ->all();
         } else {
@@ -2795,17 +2829,11 @@ class TrainingController extends Controller
     }
 
     /**
-     * Enrollment capacity for accept checks. Group programs use live roster size
-     * (via Training::resolveGroupRosterCapacity), matching UI slots for finished
-     * and upcoming weekly sessions after roster growth.
+     * Enrollment capacity for accept checks. Always uses the persisted slots
+     * captured when the training program was created (or explicitly updated).
      */
     private function trainingCapacitySlots(Training $tr): int
     {
-        $rosterCapacity = $tr->resolveGroupRosterCapacity();
-        if ($rosterCapacity !== null) {
-            return $rosterCapacity;
-        }
-
         return max(0, (int) ($tr->getRawOriginal('slots') ?? $tr->getAttributes()['slots'] ?? 0));
     }
 
@@ -2868,6 +2896,7 @@ class TrainingController extends Controller
             'targetType' => $t->target_type ?? 'junior',
             'isGroupTraining' => (bool)$t->is_group_training,
             'leagueGroupIds' => is_array($t->league_group_ids) ? $t->league_group_ids : (json_decode($t->league_group_ids, true) ?? []),
+            'groupMemberIds' => $t->is_group_training ? $t->effectiveGroupMemberIds() : null,
         ];
     }
 

@@ -188,19 +188,39 @@ function TrainingPage() {
   const targetType = t.targetType || "junior";
 
   const eligibleMembers = useMemo(() => {
-    if (t.isGroupTraining && t.leagueGroupIds && t.leagueGroupIds.length > 0) {
+    if (
+      t.isGroupTraining &&
+      (Array.isArray(t.groupMemberIds) || (t.leagueGroupIds && t.leagueGroupIds.length > 0))
+    ) {
       const allowedMemberIds = new Set<string>();
-      for (const groupId of t.leagueGroupIds) {
-        const group = s.leagueGroups?.find((g) => g.id === groupId);
-        if (group) {
-          const ids =
-            Array.isArray(group.memberIds) && group.memberIds.length > 0
-              ? group.memberIds
-              : group.members?.map((m: any) => m.id) || [];
-          ids.forEach((id: string) => {
-            if (id) allowedMemberIds.add(id);
-          });
+      if (Array.isArray(t.groupMemberIds)) {
+        t.groupMemberIds.forEach((id: string) => {
+          if (id) allowedMemberIds.add(id);
+        });
+      } else {
+        for (const groupId of t.leagueGroupIds || []) {
+          const group = s.leagueGroups?.find((g) => g.id === groupId);
+          if (group) {
+            const ids =
+              Array.isArray(group.memberIds) && group.memberIds.length > 0
+                ? group.memberIds
+                : group.members?.map((m: any) => m.id) || [];
+            ids.forEach((id: string) => {
+              if (id) allowedMemberIds.add(id);
+            });
+          }
         }
+        const monthSessionIdSet = new Set(monthSessions.map((ms) => ms.id));
+        s.trainingInvites.forEach((inv) => {
+          if (monthSessionIdSet.has(inv.trainingId) && inv.memberId) {
+            allowedMemberIds.add(inv.memberId);
+          }
+        });
+        s.trainingDates.forEach((td) => {
+          if (monthSessionIdSet.has(td.trainingId) && td.memberId) {
+            allowedMemberIds.add(td.memberId);
+          }
+        });
       }
       return s.members.filter(
         (m) => m.memberType === targetType && m.status === "active" && allowedMemberIds.has(m.id)
@@ -210,7 +230,17 @@ function TrainingPage() {
     return s.members.filter(
       (m) => m.memberType === targetType && m.status === "active" && Boolean(m.trainingEligible)
     );
-  }, [s.members, targetType, t.isGroupTraining, t.leagueGroupIds, s.leagueGroups]);
+  }, [
+    s.members,
+    targetType,
+    t.isGroupTraining,
+    t.leagueGroupIds,
+    t.groupMemberIds,
+    s.leagueGroups,
+    monthSessions,
+    s.trainingInvites,
+    s.trainingDates,
+  ]);
 
   const monthSessionNames = useMemo(() => {
     const names = monthSessions.map((ms) => ms.name).filter(Boolean);

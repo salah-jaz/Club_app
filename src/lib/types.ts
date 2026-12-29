@@ -254,6 +254,7 @@ export interface Training {
   targetType?: "adult" | "junior";
   isGroupTraining?: boolean;
   leagueGroupIds?: string[];
+  groupMemberIds?: string[] | null;
 }
 
 export interface TrainingInvitation {

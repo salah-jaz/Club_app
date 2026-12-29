@@ -256,6 +256,27 @@ export function exportSchedulesReport(
 ) {
   const state = useStore.getState();
   const transactions = state.transactions;
+  const leagueGroups = state.leagueGroups ?? [];
+  const skipLeagueFeePositionNames = new Set(
+    (state.playerPositionItems ?? []).filter((p) => p.skipLeagueFee).map((p) => p.name),
+  );
+  const memberSkipsLeagueFee = (sch: PlaySchedule, memberId: string): boolean => {
+    if (
+      !sch.isLeagueMatch ||
+      !sch.leagueGroupIds?.length ||
+      skipLeagueFeePositionNames.size === 0
+    ) {
+      return false;
+    }
+    for (const gid of sch.leagueGroupIds) {
+      const group = leagueGroups.find((g) => g.id === gid);
+      const pos = group?.memberPositions?.[memberId];
+      if (pos && skipLeagueFeePositionNames.has(pos)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const filtered = filterSchedulesForReport(schedules, invites, filters);
 
   const sorted = [...filtered].sort((a, b) => {
@@ -284,12 +305,21 @@ export function exportSchedulesReport(
 
       const memberName = `${member.firstName} ${member.lastName}`;
       const descMatch = `Play session: ${sch.name} - ${memberName}`;
+      const refundMatchEmDash = `Refund — cancelled play session: ${sch.name} - ${memberName}`;
+      const refundMatchHyphen = `Refund - cancelled play session: ${sch.name} - ${memberName}`;
 
       const debits = transactions.filter((t) => t.type === "debit" && t.description === descMatch);
+      const refunds = transactions.filter(
+        (t) =>
+          t.type === "refund" &&
+          (t.description === refundMatchEmDash || t.description === refundMatchHyphen),
+      );
 
       if (debits.length > 0) {
-        netAmount += debits.reduce((sum, t) => sum + t.amount, 0);
-      } else {
+        const totalDebited = debits.reduce((sum, t) => sum + t.amount, 0);
+        const totalRefunded = refunds.reduce((sum, t) => sum + t.amount, 0);
+        netAmount += Math.max(0, totalDebited - totalRefunded);
+      } else if (sch.status !== "cancelled" && !memberSkipsLeagueFee(sch, memberId)) {
         const baseFee = sch.sessionRate || 0;
         if (!member.applyDiscount) {
           netAmount += baseFee;
@@ -408,48 +438,37 @@ export function exportTrainingsReport(
   });
 
   const rows = sorted.map((t) => {
-    const d = new Date(t.startDate);
-    const targetMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const pid = t.parentId || t.id;
+    const repWeeks = Math.max(1, Math.min(5, t.repeatWeeks || 3));
+    const feePerWeek = (t.fees || 0) / repWeeks;
 
-    const monthSessions = trainings.filter((other) => {
-      const otherPid = other.parentId || other.id;
-      if (otherPid !== pid) return false;
-      const otherD = new Date(other.startDate);
-      const otherMonth = `${otherD.getFullYear()}-${String(otherD.getMonth() + 1).padStart(2, "0")}`;
-      return otherMonth === targetMonth;
-    });
+    const sessionAcceptedInvites = invites.filter(
+      (i) => i.trainingId === t.id && i.status === "accepted",
+    );
+    const acceptedPlayerCount = new Set(sessionAcceptedInvites.map((i) => i.memberId)).size;
 
-    const monthSessionIds = new Set(monthSessions.map((ms) => ms.id));
-
-    let totalRetained = 0;
+    let sessionRetained = 0;
     const memberInvitesMap = new Map<string, typeof invites>();
-
-    for (const inv of invites) {
-      if (monthSessionIds.has(inv.trainingId) && inv.status === "accepted") {
-        if (!memberInvitesMap.has(inv.memberId)) {
-          memberInvitesMap.set(inv.memberId, []);
-        }
-        memberInvitesMap.get(inv.memberId)!.push(inv);
+    for (const inv of sessionAcceptedInvites) {
+      if (!memberInvitesMap.has(inv.memberId)) {
+        memberInvitesMap.set(inv.memberId, []);
       }
+      memberInvitesMap.get(inv.memberId)!.push(inv);
     }
 
     for (const [memberId, memberInvs] of memberInvitesMap.entries()) {
       const m = members.find((mb) => mb.id === memberId);
       if (!m || m.skipCreditConsumption) continue;
 
-      let memberPaidForMonth = 0;
+      let memberPaidForSession = 0;
       for (const inv of memberInvs) {
         if (inv.acceptedAmount !== undefined && inv.acceptedAmount !== null) {
-          memberPaidForMonth += inv.acceptedAmount;
+          memberPaidForSession += inv.acceptedAmount;
         } else if (inv.acceptedPerSessionFee !== undefined && inv.acceptedPerSessionFee !== null) {
-          memberPaidForMonth += inv.acceptedPerSessionFee;
+          memberPaidForSession += inv.acceptedPerSessionFee;
         } else if (inv.acceptedMonthlyFee && inv.acceptedRepeatWeeks) {
-          memberPaidForMonth += inv.acceptedMonthlyFee / inv.acceptedRepeatWeeks;
+          memberPaidForSession += inv.acceptedMonthlyFee / inv.acceptedRepeatWeeks;
         } else {
-          const repWeeks = Math.max(1, t.repeatWeeks || 3);
-          const baseMemberWeekFee = (t.fees || 0) / repWeeks;
-          memberPaidForMonth += baseMemberWeekFee;
+          memberPaidForSession += feePerWeek;
         }
       }
 
@@ -457,19 +476,14 @@ export function exportTrainingsReport(
       const relevantRefunds = transactions.filter((txn) => {
         if (txn.type !== "refund") return false;
         if (!txn.description.includes(memberName)) return false;
-
-        return Array.from(monthSessionIds).some((tId) => {
-          const sessionTraining = trainings.find((tr) => tr.id === tId);
-          return sessionTraining && txn.description.includes(sessionTraining.name);
-        });
+        return Boolean(t.name) && txn.description.includes(t.name);
       });
 
-      const memberRefundsForMonth = relevantRefunds.reduce((sum, txn) => sum + txn.amount, 0);
+      const memberRefundsForSession = relevantRefunds.reduce((sum, txn) => sum + txn.amount, 0);
 
-      totalRetained += Math.max(0, memberPaidForMonth - memberRefundsForMonth);
+      sessionRetained += Math.max(0, memberPaidForSession - memberRefundsForSession);
     }
 
-    const accepted = invites.filter((i) => i.trainingId === t.id && i.status === "accepted").length;
     return {
       name: t.name,
       start: formatReportDateTime(t.startDate),
@@ -478,23 +492,27 @@ export function exportTrainingsReport(
       location: t.location || "—",
       type: t.targetType || "adult",
       status: t.status,
-      slots: `${accepted}/${t.slots || 0}`,
+      slots: `${acceptedPlayerCount}/${t.slots || 0}`,
       fees: fmtMoney(t.fees || 0),
-      netAmount: fmtMoney(totalRetained),
+      acceptedPlayerCount,
+      feesPerWeek: fmtMoney(feePerWeek),
+      netAmount: fmtMoney(sessionRetained),
     };
   });
   exportRows(
     "Trainings Report",
     "trainings_report",
     [
-      { key: "name", header: "Program", width: 36 },
-      { key: "start", header: "Start", width: 34 },
-      { key: "coach", header: "Coach", width: 28 },
-      { key: "location", header: "Location", width: 28 },
-      { key: "type", header: "Type", width: 18 },
-      { key: "status", header: "Status", width: 20 },
-      { key: "slots", header: "Slots", width: 18, align: "right" },
-      { key: "fees", header: "Fees", width: 22, align: "right" },
+      { key: "name", header: "Program", width: 35 },
+      { key: "start", header: "Start", width: 30 },
+      { key: "coach", header: "Coach", width: 25 },
+      { key: "location", header: "Location", width: 30 },
+      { key: "type", header: "Type", width: 15 },
+      { key: "status", header: "Status", width: 17 },
+      { key: "slots", header: "Slots", width: 15, align: "right" },
+      { key: "fees", header: "Fees", width: 20, align: "right" },
+      { key: "acceptedPlayerCount", header: "Accepted Player Count", width: 28, align: "right" },
+      { key: "feesPerWeek", header: "Fees Per Week", width: 24, align: "right" },
       { key: "netAmount", header: "Net Amount", width: 24, align: "right" },
     ],
     rows,

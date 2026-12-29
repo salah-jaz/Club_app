@@ -131,15 +131,13 @@ class InvitationSyncService
                 $tr->target_type = $targetType;
                 $tr->save();
             }
-            // Group programs: roster membership is the eligibility signal (matches admin invite UI).
+            // Group programs: creation-time roster snapshot is the eligibility signal (matches admin invite UI).
             // Individual programs still require training_eligible.
             $isEligible = false;
             if ($member->status === 'active' && strtolower((string) $member->member_type) === $targetType) {
-                if ($tr->is_group_training && !empty($tr->league_group_ids)) {
-                    $isEligible = DB::table('league_group_member')
-                        ->whereIn('league_group_id', $tr->league_group_ids)
-                        ->where('member_id', $member->id)
-                        ->exists();
+                if ($tr->is_group_training && (is_array($tr->group_member_ids) || !empty($tr->league_group_ids))) {
+                    $snapshotMemberIds = $tr->effectiveGroupMemberIds() ?? [];
+                    $isEligible = in_array($member->id, $snapshotMemberIds, true);
                 } else {
                     $isEligible = (bool) $member->training_eligible;
                 }
@@ -227,14 +225,11 @@ class InvitationSyncService
         $query = Member::where('status', 'active')
             ->where('member_type', $targetType);
 
-        if ($tr->is_group_training && !empty($tr->league_group_ids)) {
-            // Group roster is the eligibility signal; do not require training_eligible.
-            $groupMemberIds = DB::table('league_group_member')
-                ->whereIn('league_group_id', $tr->league_group_ids)
-                ->pluck('member_id')
-                ->unique()
-                ->toArray();
-            $query->whereIn('id', $groupMemberIds);
+        $snapshotGroupMemberIds = null;
+        if ($tr->is_group_training && (is_array($tr->group_member_ids) || !empty($tr->league_group_ids))) {
+            // Creation-time group roster snapshot is the eligibility signal; do not require training_eligible.
+            $snapshotGroupMemberIds = $tr->effectiveGroupMemberIds() ?? [];
+            $query->whereIn('id', $snapshotGroupMemberIds);
         } else {
             $query->where('training_eligible', true);
         }
@@ -295,12 +290,8 @@ class InvitationSyncService
             $m = Member::find($inv->member_id);
             if (!$m || $m->status !== 'active' || $m->member_type !== $targetType) {
                 $shouldDelete = true;
-            } elseif ($tr->is_group_training && !empty($tr->league_group_ids)) {
-                $inGroup = DB::table('league_group_member')
-                    ->whereIn('league_group_id', $tr->league_group_ids)
-                    ->where('member_id', $inv->member_id)
-                    ->exists();
-                $shouldDelete = !$inGroup;
+            } elseif ($snapshotGroupMemberIds !== null) {
+                $shouldDelete = !in_array($inv->member_id, $snapshotGroupMemberIds, true);
             } else {
                 $shouldDelete = !(bool) $m->training_eligible;
             }

@@ -239,6 +239,7 @@ function Layout() {
     fixtures: "Fixtures",
     "admin-management": "Club Admin",
     "email-templates": "Email Templates",
+    reports: "Overall Report",
     backups: "Database Backups",
   };
   const screenName = routeNames[pathPart] || pathPart.charAt(0).toUpperCase() + pathPart.slice(1);
