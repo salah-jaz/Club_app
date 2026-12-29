@@ -64,8 +64,14 @@ class UserController extends Controller
         return DB::transaction(function () use ($request, $id) {
             $user = User::where('id', $id)->lockForUpdate()->firstOrFail();
 
-            if ($user->status !== 'created' || Member::where('user_id', $user->id)->exists()) {
-                $existingMember = Member::where('user_id', $user->id)->first();
+            $existingMember = Member::where('user_id', $user->id)
+                ->where(function ($q) {
+                    $q->where('member_type', '!=', 'junior')
+                      ->orWhere('status', '!=', 'pending');
+                })
+                ->first();
+
+            if ($user->status !== 'created' || $existingMember) {
                 return response()->json([
                     'message' => 'User is already approved or not pending approval.',
                     'user' => $this->formatUser($user),
@@ -131,6 +137,18 @@ class UserController extends Controller
                 return response()->json([
                     'message' => 'An active member with this email or user already exists.',
                 ], 422);
+            }
+
+            // Automatically link any pending junior submitted with this adult's registration.
+            if ($member->member_type === 'adult') {
+                Member::where('user_id', $user->id)
+                    ->where('member_type', 'junior')
+                    ->where('status', 'pending')
+                    ->whereNull('parent_member_id')
+                    ->update([
+                        'parent_member_id' => $member->id,
+                        'email' => $member->email,
+                    ]);
             }
 
             try {
@@ -245,7 +263,7 @@ class UserController extends Controller
         $dob = $u->dob;
         $mobile = $u->mobile;
 
-        if ($u instanceof User) {
+        if ($u instanceof User && $u->status !== 'created') {
             $member = Member::where('user_id', $u->id)
                 ->orderByRaw("CASE WHEN member_type = 'adult' THEN 0 WHEN parent_member_id IS NULL THEN 1 ELSE 2 END")
                 ->orderBy('created_at')
@@ -279,7 +297,9 @@ class UserController extends Controller
             'address' => $u->address,
             'role' => $u->role,
             'status' => $u->status,
-            'createdAt' => $u->created_at instanceof \DateTimeInterface ? $u->created_at->toISOString() : (string) $u->created_at,
+            'createdAt' => $u->created_at instanceof \Carbon\CarbonInterface
+                ? $u->created_at->toISOString()
+                : ($u->created_at instanceof \DateTimeInterface ? $u->created_at->format(\DateTimeInterface::ATOM) : (string) $u->created_at),
         ];
     }
 

@@ -73,14 +73,82 @@ function capitalize(str: string): string {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+export interface MonthlyReportBrand {
+  appName?: string;
+  appLogoText?: string;
+  appLogoBase64?: string | null;
+}
+
+interface ResolvedPdfLogo {
+  dataUrl: string;
+  format: "PNG" | "JPEG";
+  aspect: number;
+}
+
+async function resolveLogoForPdf(
+  logoSrc: string | null | undefined,
+): Promise<ResolvedPdfLogo | null> {
+  if (!logoSrc) return null;
+
+  const getFormat = (dataUrl: string): "PNG" | "JPEG" | null => {
+    if (dataUrl.startsWith("data:image/jpeg") || dataUrl.startsWith("data:image/jpg")) {
+      return "JPEG";
+    }
+    if (dataUrl.startsWith("data:image/png") || dataUrl.startsWith("data:image/")) {
+      return "PNG";
+    }
+    return null;
+  };
+
+  let dataUrl: string | null = null;
+  if (logoSrc.startsWith("data:image/")) {
+    dataUrl = logoSrc;
+  } else {
+    try {
+      const res = await fetch(logoSrc);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  const format = getFormat(dataUrl);
+  if (!format) return null;
+
+  const aspect = await new Promise<number>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        resolve(img.naturalWidth / img.naturalHeight);
+      } else {
+        resolve(1);
+      }
+    };
+    img.onerror = () => resolve(1);
+    img.src = dataUrl!;
+  });
+
+  return { dataUrl, format, aspect };
+}
+
 /**
  * Download Overall Report as a clean PDF matching the reference layout:
- * - Header: Report Name | Overall Report for <Mon YYYY>
- * - Meta: <Mon-YY> | Created Date | <sysdate>
+ * - Brand Header: Club logo + club name (top-left) | Full Month (top-right)
+ * - Report Bar: Overall Report for <Month YYYY> | Created Date: <sysdate>
  * - Left: Trainings (Status, Currency) -> Total 1 -> Play Session (Status, Currency) -> Total 2 -> Total (Total 1 + Total 2)
  * - Right: Expense (Currency) -> Total -> Balance (soft green if >= 0, soft red if < 0)
  */
-export function downloadMonthlyReportPdf(report: MonthlyReportData) {
+export async function downloadMonthlyReportPdf(
+  report: MonthlyReportData,
+  brand?: MonthlyReportBrand,
+) {
   const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -104,59 +172,83 @@ export function downloadMonthlyReportPdf(report: MonthlyReportData) {
   const symbol = report.currencySymbol || "€";
   const currencyLabel = report.currencyLabel || "Euro";
   const money = (v: number) => formatReportCurrency(v, symbol);
-  const reportTitle = report.reportName || `Overall Report for ${report.monthLabel}`;
+  const fullMonth = report.monthFullLabel || report.monthLabel;
+  const reportTitle = `Overall Report for ${fullMonth}`;
+  const clubName = brand?.appName || report.clubName || "Club";
+  const mark = (brand?.appLogoText || clubName || "C").slice(0, 2).toUpperCase();
+  const logo = await resolveLogoForPdf(brand?.appLogoBase64 || "/logo.png");
 
-  // Subtle club header
+  // Top brand header with logo (top-left) and full month label (top-right)
+  const logoH = 13;
+  const logoW = logo ? Math.min(26, Math.max(10, logoH * logo.aspect)) : logoH;
+  const headerTopY = 8;
+
+  if (logo) {
+    try {
+      doc.addImage(logo.dataUrl, logo.format, marginX, headerTopY, logoW, logoH);
+    } catch {
+      doc.setFillColor(...ink);
+      doc.roundedRect(marginX, headerTopY, logoH, logoH, 2, 2, "F");
+      doc.setTextColor(255, 255, 255);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10);
+      doc.text(mark, marginX + logoH / 2, headerTopY + 8, { align: "center" });
+    }
+  } else {
+    doc.setFillColor(...ink);
+    doc.roundedRect(marginX, headerTopY, logoH, logoH, 2, 2, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.text(mark, marginX + logoH / 2, headerTopY + 8, { align: "center" });
+  }
+
+  const textX = marginX + logoW + 3.5;
+  doc.setTextColor(...ink);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.text(clubName, textX, headerTopY + 5.8);
   doc.setTextColor(...muted);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
-  doc.text(report.clubName || "Club", marginX, 11);
-  doc.text(`Generated: ${report.createdDate}`, pageW - marginX, 11, { align: "right" });
+  doc.text("Monthly Financial Report", textX, headerTopY + 10.6);
+
+  doc.setTextColor(...ink);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.text(fullMonth, pageW - marginX, headerTopY + 8.5, { align: "right" });
+
+  doc.setDrawColor(...borderLight);
+  doc.setLineWidth(0.35);
+  doc.line(marginX, 23.5, pageW - marginX, 23.5);
 
   const body: RowInput[] = [];
 
-  // Row 1: Report Name | Overall Report for <Mon YYYY>
+  // Single evenly aligned Report Name | Created Date bar matching left/right column split
   body.push([
     {
-      content: "Report Name",
-      colSpan: 2,
+      content: `Report Name:  ${reportTitle}`,
+      colSpan: 3,
       styles: {
         fillColor: headerBg,
         fontStyle: "bold",
         fontSize: 10.5,
         halign: "left",
         textColor: ink,
-        cellPadding: { top: 3, right: 3, bottom: 3, left: 3 },
+        cellPadding: { top: 3.2, right: 3.5, bottom: 3.2, left: 3.5 },
       },
     },
     {
-      content: reportTitle,
-      colSpan: 3,
+      content: `Created Date: ${report.createdDate}`,
+      colSpan: 2,
       styles: {
         fillColor: headerBg,
-        fontStyle: "bold",
-        fontSize: 11.5,
-        halign: "center",
-        textColor: ink,
-        cellPadding: { top: 3, right: 3, bottom: 3, left: 3 },
+        fontStyle: "normal",
+        fontSize: 9,
+        halign: "right",
+        textColor: muted,
+        cellPadding: { top: 3.2, right: 3.5, bottom: 3.2, left: 3.5 },
       },
-    },
-  ]);
-
-  // Row 2: blank | Dec-26 | Created Date | <sysdate>
-  body.push([
-    { content: "", colSpan: 2, styles: { fillColor: headerBg } },
-    {
-      content: report.shortMonthLabel,
-      styles: { fillColor: headerBg, fontStyle: "bold", halign: "right", textColor: ink },
-    },
-    {
-      content: "Created Date",
-      styles: { fillColor: headerBg, halign: "left", textColor: muted },
-    },
-    {
-      content: report.createdDate,
-      styles: { fillColor: headerBg, halign: "left", textColor: ink },
     },
   ]);
 
@@ -352,7 +444,7 @@ export function downloadMonthlyReportPdf(report: MonthlyReportData) {
 
   const tableWidth = pageW - marginX * 2;
   autoTable(doc, {
-    startY: 15,
+    startY: 27,
     body,
     theme: "grid",
     styles: {
@@ -377,7 +469,7 @@ export function downloadMonthlyReportPdf(report: MonthlyReportData) {
       doc.line(marginX, pageH - 10, pageW - marginX, pageH - 10);
       doc.setFontSize(8);
       doc.setTextColor(...muted);
-      doc.text(`${report.clubName || "Club"} · ${reportTitle}`, marginX, pageH - 5);
+      doc.text(`${clubName} · ${reportTitle}`, marginX, pageH - 5);
       doc.text(`Page ${data.pageNumber}`, pageW - marginX, pageH - 5, { align: "right" });
     },
   });

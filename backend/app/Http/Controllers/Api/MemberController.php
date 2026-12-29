@@ -683,6 +683,33 @@ class MemberController extends Controller
                 ], 422);
             }
 
+            // Block approving a junior whose parent adult registration is still pending approval.
+            $parentUser = $member->user_id ? User::find($member->user_id) : null;
+            if ($parentUser && $parentUser->status === 'created') {
+                return response()->json([
+                    'message' => 'Please approve the adult parent account first before approving this junior.',
+                ], 422);
+            }
+            if ($parentUser && $parentUser->status === 'rejected') {
+                return response()->json([
+                    'message' => 'The adult parent account was rejected. Cannot approve this junior.',
+                ], 422);
+            }
+
+            // Ensure junior is automatically linked to the approved parent adult member.
+            if (!$member->parent_member_id && $member->user_id) {
+                $parentAdult = Member::where('user_id', $member->user_id)
+                    ->where('member_type', 'adult')
+                    ->orderBy('created_at')
+                    ->first();
+                if ($parentAdult) {
+                    $member->parent_member_id = $parentAdult->id;
+                    if (!empty($parentAdult->email)) {
+                        $member->email = $parentAdult->email;
+                    }
+                }
+            }
+
             $request->validate([
                 'membership' => 'sometimes|boolean',
                 'trainingEligible' => 'sometimes|boolean',

@@ -237,6 +237,9 @@ class ReportController extends Controller
         // 1. Trainings grouped by parent series + month (one row per monthly program, NOT per week).
         $trainingSeriesGroups = [];
         foreach ($allTrainings as $t) {
+            if (strtolower(trim((string) $t->status)) === 'cancelled') {
+                continue;
+            }
             $ym = $this->extractYearMonth($t->start_date, $tz);
             if ($ym !== $month) {
                 continue;
@@ -326,6 +329,9 @@ class ReportController extends Controller
         // 2. Play sessions for the selected month.
         $playRows = [];
         foreach ($allSchedules as $sch) {
+            if (strtolower(trim((string) $sch->status)) === 'cancelled') {
+                continue;
+            }
             $ym = $this->extractYearMonth($sch->date, $tz);
             if ($ym !== $month) {
                 continue;
@@ -364,7 +370,7 @@ class ReportController extends Controller
             'monthLabel' => $monthDate->format('M Y'),       // e.g. "Dec 2026"
             'monthFullLabel' => $monthDate->format('F Y'),   // e.g. "December 2026"
             'shortMonthLabel' => $monthDate->format('M-y'),  // e.g. "Dec-26"
-            'reportName' => 'Overall Report for ' . $monthDate->format('M Y'),
+            'reportName' => 'Overall Report for ' . $monthDate->format('F Y'),
             'createdDate' => $now->format('d M Y'),
             'createdAtIso' => $now->toIso8601String(),
             'timezone' => $tz,
@@ -423,8 +429,63 @@ class ReportController extends Controller
     }
 
     /**
+     * Resolve club logo bytes for embedding into the top-left of the XLSX report.
+     *
+     * @return array{bytes: string, ext: string, mime: string, width: int, height: int}|null
+     */
+    private function resolveLogoForXlsx(): ?array
+    {
+        $bytes = null;
+        $raw = Setting::where('key', 'appLogoBase64')->value('value');
+
+        if (is_string($raw) && preg_match('/^data:image\/(png|jpe?g);base64,(.+)$/i', trim($raw), $m)) {
+            $decoded = base64_decode($m[2], true);
+            if ($decoded !== false && $decoded !== '') {
+                $bytes = $decoded;
+            }
+        }
+
+        if ($bytes === null) {
+            $fallback = base_path('../public/logo.png');
+            if (is_file($fallback) && is_readable($fallback)) {
+                $read = @file_get_contents($fallback);
+                if ($read !== false && $read !== '') {
+                    $bytes = $read;
+                }
+            }
+        }
+
+        if ($bytes === null) {
+            return null;
+        }
+
+        $info = @getimagesizefromstring($bytes);
+        if (!$info || empty($info[0]) || empty($info[1])) {
+            return null;
+        }
+
+        $mime = strtolower((string) ($info['mime'] ?? ''));
+        if ($mime === 'image/png') {
+            $ext = 'png';
+        } elseif ($mime === 'image/jpeg' || $mime === 'image/jpg') {
+            $ext = 'jpg';
+            $mime = 'image/jpeg';
+        } else {
+            return null;
+        }
+
+        return [
+            'bytes' => $bytes,
+            'ext' => $ext,
+            'mime' => $mime,
+            'width' => (int) $info[0],
+            'height' => (int) $info[1],
+        ];
+    }
+
+    /**
      * Build a genuine OOXML .xlsx workbook matching the monthly report reference layout,
-     * with exact fills, borders, merged headers, currency formatting, and live formulas.
+     * with exact fills, borders, merged headers, embedded logo, currency formatting, and live formulas.
      */
     private function generateMonthlyXlsx(array $report): string
     {
@@ -439,6 +500,8 @@ class ReportController extends Controller
             throw new \RuntimeException('Failed to initialize Excel archive.');
         }
 
+        $logo = $this->resolveLogoForXlsx();
+
         $symbol = $report['currencySymbol'] ?: '€';
         $currencyLabel = $report['currencyLabel'] ?: 'Euro';
         $escapedSymbol = str_replace('"', '""', $symbol);
@@ -452,8 +515,8 @@ class ReportController extends Controller
         $topRows = max(count($trainings), count($expenses), 1);
         $playRowsCount = max(count($playSessions), 1);
 
-        $headerRow1 = 1;
-        $headerRow2 = 2;
+        $brandRow = 1;
+        $headerRow = 2;
         $sectionHeaderRow = 3;
         $topStartRow = 4;
         $topEndRow = $topStartRow + $topRows - 1;
@@ -506,22 +569,22 @@ class ReportController extends Controller
 
         $rowsXml = [];
 
-        // Row 1: Report Name | Overall Report for Dec 2026
-        $rowsXml[] = '<row r="' . $headerRow1 . '" ht="28" customHeight="1">'
-            . $makeStr('A1', 'Report Name', 1)
-            . $makeEmpty('B1', 1)
-            . $makeStr('C1', $report['reportName'], 16)
-            . $makeEmpty('D1', 16)
-            . $makeEmpty('E1', 16)
+        // Row 1: Brand header (Logo anchored top-left | Club name & full month top-right)
+        $rowsXml[] = '<row r="' . $brandRow . '" ht="44" customHeight="1">'
+            . $makeEmptyNoBorder('A1')
+            . $makeEmptyNoBorder('B1')
+            . $makeEmptyNoBorder('C1')
+            . $makeStr('D1', ($report['clubName'] ?: 'Club') . ' · ' . $report['monthFullLabel'], 18)
+            . $makeEmptyNoBorder('E1')
             . '</row>';
 
-        // Row 2: blank | blank | Dec-26 | Created Date | 28 Dec 2026
-        $rowsXml[] = '<row r="' . $headerRow2 . '" ht="22" customHeight="1">'
-            . $makeEmpty('A2', 15)
-            . $makeEmpty('B2', 15)
-            . $makeStr('C2', $report['shortMonthLabel'], 2)
-            . $makeStr('D2', 'Created Date', 3)
-            . $makeStr('E2', $report['createdDate'], 3)
+        // Row 2: Evenly aligned Report Name bar | Created Date (no awkward gap)
+        $rowsXml[] = '<row r="' . $headerRow . '" ht="28" customHeight="1">'
+            . $makeStr('A2', 'Report Name:  ' . $report['reportName'], 1)
+            . $makeEmpty('B2', 1)
+            . $makeEmpty('C2', 1)
+            . $makeStr('D2', 'Created Date: ' . $report['createdDate'], 19)
+            . $makeEmpty('E2', 19)
             . '</row>';
 
         // Row 3: Trainings | Status | Euro | Expense | Euro
@@ -632,7 +695,8 @@ class ReportController extends Controller
         $sheetTitle = $this->xmlEscape(substr('Overall ' . $report['monthLabel'], 0, 31));
 
         $sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            . 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
             . '<sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
             . '<cols>'
             . '<col min="1" max="1" width="46" customWidth="1"/>'
@@ -642,12 +706,14 @@ class ReportController extends Controller
             . '<col min="5" max="5" width="18" customWidth="1"/>'
             . '</cols>'
             . '<sheetData>' . implode('', $rowsXml) . '</sheetData>'
-            . '<mergeCells count="2">'
-            . '<mergeCell ref="A1:B1"/>'
-            . '<mergeCell ref="C1:E1"/>'
+            . '<mergeCells count="3">'
+            . '<mergeCell ref="D1:E1"/>'
+            . '<mergeCell ref="A2:C2"/>'
+            . '<mergeCell ref="D2:E2"/>'
             . '</mergeCells>'
             . '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'
             . '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
+            . ($logo !== null ? '<drawing r:id="rId1"/>' : '')
             . '</worksheet>';
 
         $stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -683,7 +749,7 @@ class ReportController extends Controller
             . '</border>'
             . '</borders>'
             . '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-            . '<cellXfs count="18">'
+            . '<cellXfs count="20">'
             // 0: default (no border)
             . '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
             // 1: Report Name label
@@ -720,6 +786,10 @@ class ReportController extends Controller
             . '<xf numFmtId="0" fontId="2" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
             // 17: Soft peach section header center
             . '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+            // 18: Brand row right-aligned (no border)
+            . '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+            // 19: Header meta right-aligned (Created Date)
+            . '<xf numFmtId="0" fontId="3" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>'
             . '</cellXfs>'
             . '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
             . '</styleSheet>';
@@ -746,9 +816,15 @@ class ReportController extends Controller
             . '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             . '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             . '<Default Extension="xml" ContentType="application/xml"/>'
+            . ($logo !== null
+                ? '<Default Extension="' . $logo['ext'] . '" ContentType="' . $logo['mime'] . '"/>'
+                : '')
             . '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
             . '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
             . '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            . ($logo !== null
+                ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
+                : '')
             . '</Types>';
 
         $zip->addFromString('[Content_Types].xml', $contentTypesXml);
@@ -757,6 +833,50 @@ class ReportController extends Controller
         $zip->addFromString('xl/_rels/workbook.xml.rels', $workbookRelsXml);
         $zip->addFromString('xl/styles.xml', $stylesXml);
         $zip->addFromString('xl/worksheets/sheet1.xml', $sheetXml);
+
+        if ($logo !== null) {
+            $maxH = 476250; // ~50px in EMU, fits snugly inside 44pt row height (~58.7px)
+            $aspect = $logo['width'] / max(1, $logo['height']);
+            $cy = $maxH;
+            $cx = (int) round($cy * $aspect);
+            if ($cx > 1143000) { // cap width at ~120px
+                $cx = 1143000;
+                $cy = (int) round($cx / $aspect);
+            }
+            $rowOff = max(0, (int) round((558800 - $cy) / 2)); // vertically center in 44pt row
+
+            $sheetRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>'
+                . '</Relationships>';
+
+            $drawingXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                . '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+                . 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                . 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                . '<xdr:oneCellAnchor>'
+                . '<xdr:from><xdr:col>0</xdr:col><xdr:colOff>57150</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>' . $rowOff . '</xdr:rowOff></xdr:from>'
+                . '<xdr:ext cx="' . $cx . '" cy="' . $cy . '"/>'
+                . '<xdr:pic>'
+                . '<xdr:nvPicPr><xdr:cNvPr id="1" name="Club Logo"/><xdr:cNvPicPr/></xdr:nvPicPr>'
+                . '<xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
+                . '<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>'
+                . '</xdr:pic>'
+                . '<xdr:clientData/>'
+                . '</xdr:oneCellAnchor>'
+                . '</xdr:wsDr>';
+
+            $drawingRelsXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/logo.' . $logo['ext'] . '"/>'
+                . '</Relationships>';
+
+            $zip->addFromString('xl/worksheets/_rels/sheet1.xml.rels', $sheetRelsXml);
+            $zip->addFromString('xl/drawings/drawing1.xml', $drawingXml);
+            $zip->addFromString('xl/drawings/_rels/drawing1.xml.rels', $drawingRelsXml);
+            $zip->addFromString('xl/media/logo.' . $logo['ext'], $logo['bytes']);
+        }
+
         $zip->close();
 
         return $tmpFile;

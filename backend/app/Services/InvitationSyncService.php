@@ -55,6 +55,7 @@ class InvitationSyncService
         foreach ($schedules as $sch) {
             $isEligible = \App\Http\Controllers\Api\PlayScheduleController::isMemberEligibleForSchedule($member, $sch);
 
+            /** @var \Illuminate\Database\Eloquent\Collection<int, PlayInvitation> $invites */
             $invites = PlayInvitation::where('schedule_id', $sch->id)
                 ->where('member_id', $member->id)
                 ->get();
