@@ -63,6 +63,7 @@ class TrainingController extends Controller
                 ->values()
                 ->all();
 
+            /** @var \Illuminate\Database\Eloquent\Collection<int, Training> $trainings */
             $trainings = Training::where(function ($q) use ($invitedTrainingIds, $seriesParentIds) {
                 $q->whereIn('id', $invitedTrainingIds);
                 if (!empty($seriesParentIds)) {
@@ -76,6 +77,7 @@ class TrainingController extends Controller
             return response()->json($trainings->map(fn(Training $t) => $this->formatTraining($t)));
         }
 
+        /** @var \Illuminate\Database\Eloquent\Collection<int, Training> $trainings */
         $trainings = Training::orderBy('start_date', 'desc')->get();
         return response()->json($trainings->map(fn(Training $t) => $this->formatTraining($t)));
     }
@@ -618,7 +620,7 @@ class TrainingController extends Controller
                     'message' => 'Invalid or missing Repeat for Weeks configured for this training program.',
                 ], 422);
             }
-            if ($tr->fees === null || (float)$tr->fees < 0) {
+            if ($tr->getAttribute('fees') === null || (float)$tr->fees < 0) {
                 return response()->json([
                     'message' => 'Invalid monthly fee configured for this training program.',
                 ], 422);
@@ -1103,6 +1105,7 @@ class TrainingController extends Controller
         if ($user && $user->role !== 'admin') {
             $myMemberIds = $this->getFamilyMemberIdsForUser($user);
 
+            /** @var \Illuminate\Database\Eloquent\Collection<int, TrainingInvitation> $invites */
             $invites = TrainingInvitation::whereIn('member_id', $myMemberIds)
                 ->whereIn('status', ['open', 'accepted', 'waiting', 'declined'])
                 ->get();
@@ -1292,7 +1295,7 @@ class TrainingController extends Controller
         if ($repeatWeeks <= 0) {
             return 'Invalid or missing Repeat for Weeks configured for this training program.';
         }
-        if ($tr->fees === null || (float)$tr->fees < 0) {
+        if ($tr->getAttribute('fees') === null || (float)$tr->fees < 0) {
             return 'Invalid monthly fee configured for this training program.';
         }
 
@@ -1523,11 +1526,12 @@ class TrainingController extends Controller
 
         try {
             return DB::transaction(function () use ($inviteIds, $isAdmin) {
+                /** @var \Illuminate\Database\Eloquent\Collection<int, TrainingInvitation> $invites */
                 $invites = TrainingInvitation::whereIn('id', $inviteIds)
                     ->where('status', '!=', 'accepted')
                     ->lockForUpdate()
                     ->get();
-                
+
                 if ($invites->isEmpty()) {
                     return response()->json(['message' => 'No valid invitations to accept.'], 422);
                 }
@@ -1561,9 +1565,9 @@ class TrainingController extends Controller
                             ->where('status', 'accepted')
                             ->distinct('member_id')
                             ->count('member_id');
-                        
+
                         $newAcceptances = $invites->where('training_id', $freshTr->id)->pluck('member_id')->unique()->count();
-                        
+
                         if (($acceptedCount + $newAcceptances) > $maxSlots) {
                             throw new \Exception('Maximum players already accepted for this training.');
                         }
@@ -1572,143 +1576,10 @@ class TrainingController extends Controller
 
                 // Group by member_id to process fees per member
                 $memberInvites = $invites->groupBy('member_id');
-                
+
                 foreach ($memberInvites as $memberId => $mInvites) {
-                    $member = Member::find($memberId);
-                    if (!$member) continue;
-
-                    $firstInv = $mInvites->first();
-                    $trFirst = Training::find($firstInv->training_id);
-                    if (!$trFirst || (int)($trFirst->repeat_weeks ?? 0) <= 0) {
-                        return response()->json([
-                            'message' => 'Invalid or missing Repeat for Weeks configured for training program: ' . ($trFirst ? $trFirst->name : 'Unknown'),
-                        ], 422);
-                    }
-                    $repeatWeeks = (int)$trFirst->repeat_weeks;
-                    $appDisc = $firstInv->apply_discount !== null ? (bool)$firstInv->apply_discount : (bool)$member->apply_discount;
-                    $discountedMonthlyFee = $firstInv->calculated_monthly_fee !== null ? (float)$firstInv->calculated_monthly_fee : FeeHelper::forMember((float) $trFirst->fees, $member, $appDisc);
-
-                    $count = $mInvites->count();
-                    if ($count === $repeatWeeks) {
-                        $totalFeeToDeduct = $discountedMonthlyFee;
-                        $totalOriginalFee = (float) $trFirst->fees;
-                    } else {
-                        $totalFeeToDeduct = round(($discountedMonthlyFee / $repeatWeeks) * $count, 2);
-                        $totalOriginalFee = round(((float) $trFirst->fees / $repeatWeeks) * $count, 2);
-                    }
-
-                    $trainingNames = [];
-                    foreach ($mInvites as $inv) {
-                        $tr = Training::find($inv->training_id);
-                        if ($tr && !in_array($tr->name, $trainingNames)) {
-                            $trainingNames[] = $tr->name;
-                        }
-                    }
-
-                    if ($totalFeeToDeduct > 0) {
-                        $walletMember = $this->getWalletMember($member, $totalFeeToDeduct);
-                        if (!$walletMember->skip_credit_consumption) {
-                            $freshWalletMember = Member::where('id', $walletMember->id)->lockForUpdate()->first();
-                            if ($freshWalletMember->credit < $totalFeeToDeduct) {
-                                throw new \Exception('Insufficient wallet balance. Please add funds before accepting this training invitation.');
-                            }
-
-                            $freshWalletMember->credit = round($freshWalletMember->credit - $totalFeeToDeduct, 2);
-                            // Credit-only update: avoid Member::saved → InvitationSyncService deleting
-                            // still-open invites mid-accept (orphan debit / missing Accepted status).
-                            $freshWalletMember->saveQuietly();
-
-                            $currency = Setting::where('key', 'currency')->value('value') ?? '$';
-                            $discountApplied = round(max(0, $totalOriginalFee - $totalFeeToDeduct), 2);
-                            $description = 'Training program invitation accepted for ' . $member->name . ': ' . implode(', ', $trainingNames) . ' (Training Fee: ' . $currency . number_format($totalOriginalFee, 2) . ', Discount: ' . $currency . number_format($discountApplied, 2) . ', Amount Debited: ' . $currency . number_format($totalFeeToDeduct, 2) . ')';
-                            if (strlen($description) > 255) {
-                                $description = substr($description, 0, 252) . '...';
-                            }
-
-                            $transaction = Transaction::create([
-                                'id' => 't_' . Str::random(8),
-                                'member_id' => $freshWalletMember->id,
-                                'type' => 'debit',
-                                'amount' => $totalFeeToDeduct,
-                                'description' => $description,
-                                'date' => now(),
-                            ]);
-
-                            try {
-                                MailHelper::sendTransactionEmail($freshWalletMember, $transaction);
-                            } catch (\Exception $e) {
-                                logger()->error("Transaction email failed for member {$freshWalletMember->id}: " . $e->getMessage());
-                            }
-                        }
-                    }
-
-                    $basePerSession = $count > 0 ? floor(($totalFeeToDeduct / $count) * 100) / 100 : 0;
-                    $remainderCents = $count > 0 ? (int) round(($totalFeeToDeduct - ($basePerSession * $count)) * 100) : 0;
-
-                    $holidayDates = Holiday::pluck('date')->toArray();
-                    foreach ($mInvites->values() as $index => $inv) {
-                        $trSession = Training::find($inv->training_id);
-                        if ($trSession) {
-                            $repW = max(1, (int)($trSession->repeat_weeks ?? 1));
-                            $appDisc = $inv->apply_discount !== null ? (bool)$inv->apply_discount : (bool)$member->apply_discount;
-                            $discountedMonthlyFee = $inv->calculated_monthly_fee !== null ? (float)$inv->calculated_monthly_fee : FeeHelper::forMember((float) $trSession->fees, $member, $appDisc);
-                            $perSessAmount = round($basePerSession + ($index < $remainderCents ? 0.01 : 0.0), 2);
-
-                            $inv->status = 'accepted';
-                            $inv->accepted_monthly_fee = (float) $trSession->fees;
-                            $inv->accepted_repeat_weeks = $repW;
-                            $inv->accepted_per_session_fee = $perSessAmount;
-                            $inv->accepted_amount = $perSessAmount;
-                            if ($inv->apply_discount === null) {
-                                $inv->apply_discount = $appDisc;
-                                $inv->calculated_monthly_fee = $discountedMonthlyFee;
-                                $inv->calculated_per_session_fee = $perSessAmount;
-                            }
-                            $inv->save();
-
-                            $sIso = \Carbon\Carbon::parse($trSession->start_date)->toDateString();
-                            if (!in_array($sIso, $holidayDates)) {
-                                TrainingDate::firstOrCreate([
-                                    'training_id' => $trSession->id,
-                                    'member_id' => $memberId,
-                                ], [
-                                    'id' => 'td_' . Str::random(8),
-                                    'date' => \Carbon\Carbon::parse($trSession->start_date)->format('Y-m-d H:i:s'),
-                                    'attended' => null,
-                                ]);
-                            }
-                        } else {
-                            $inv->status = 'accepted';
-                            $inv->save();
-                        }
-                    }
-
-                    // For each accepted training program series/month, remove any remaining non-accepted invitations
-                    // for this member. The member has accepted this month's enrollment with only the chosen sessions;
-                    // any skipped/non-accepted sessions (e.g. past or unselected sessions like Oct 8) are Not Included
-                    // and must not remain open or be re-offered automatically.
-                    $trainingSeriesMonths = [];
-                    foreach ($mInvites as $acceptedInv) {
-                        $trObj = Training::find($acceptedInv->training_id);
-                        if ($trObj) {
-                            $pId = $trObj->parent_id ?: $trObj->id;
-                            $ym = \Carbon\Carbon::parse($trObj->start_date)->format('Y-m');
-                            $trainingSeriesMonths["{$pId}_{$ym}"] = ['parentId' => $pId, 'yearMonth' => $ym];
-                        }
-                    }
-
-                    foreach ($trainingSeriesMonths as $item) {
-                        $pId = $item['parentId'];
-                        $ym = $item['yearMonth'];
-                        $series = Training::where('parent_id', $pId)->orWhere('id', $pId)->get();
-                        $monthSessionIds = $series->filter(function ($sItem) use ($ym) {
-                            return \Carbon\Carbon::parse($sItem->start_date)->format('Y-m') === $ym;
-                        })->pluck('id')->all();
-
-                        TrainingInvitation::whereIn('training_id', $monthSessionIds)
-                            ->where('member_id', $memberId)
-                            ->where('status', '!=', 'accepted')
-                            ->delete();
+                    if ($response = $this->acceptBulkMemberInvitations((string) $memberId, $mInvites)) {
+                        return $response;
                     }
                 }
 
@@ -1717,6 +1588,155 @@ class TrainingController extends Controller
         } catch (\Exception $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
+    }
+
+    /**
+     * Accept a batch of invitations for a single member inside a respondBulk() transaction.
+     *
+     * @param  \Illuminate\Support\Collection<int, TrainingInvitation>  $mInvites
+     */
+    private function acceptBulkMemberInvitations(string $memberId, $mInvites): ?\Illuminate\Http\JsonResponse
+    {
+        $member = Member::find($memberId);
+        if (!$member) {
+            return null;
+        }
+
+        $firstInv = $mInvites->first();
+        $trFirst = Training::find($firstInv->training_id);
+        if (!$trFirst || (int)($trFirst->repeat_weeks ?? 0) <= 0) {
+            return response()->json([
+                'message' => 'Invalid or missing Repeat for Weeks configured for training program: ' . ($trFirst ? $trFirst->name : 'Unknown'),
+            ], 422);
+        }
+        $repeatWeeks = (int)$trFirst->repeat_weeks;
+        $appDisc = $firstInv->apply_discount !== null ? (bool)$firstInv->apply_discount : (bool)$member->apply_discount;
+        $discountedMonthlyFee = $firstInv->calculated_monthly_fee !== null ? (float)$firstInv->calculated_monthly_fee : FeeHelper::forMember((float) $trFirst->fees, $member, $appDisc);
+
+        $count = $mInvites->count();
+        if ($count === $repeatWeeks) {
+            $totalFeeToDeduct = $discountedMonthlyFee;
+            $totalOriginalFee = (float) $trFirst->fees;
+        } else {
+            $totalFeeToDeduct = round(($discountedMonthlyFee / $repeatWeeks) * $count, 2);
+            $totalOriginalFee = round(((float) $trFirst->fees / $repeatWeeks) * $count, 2);
+        }
+
+        $trainingNames = [];
+        foreach ($mInvites as $inv) {
+            $tr = Training::find($inv->training_id);
+            if ($tr && !in_array($tr->name, $trainingNames)) {
+                $trainingNames[] = $tr->name;
+            }
+        }
+
+        if ($totalFeeToDeduct > 0) {
+            $walletMember = $this->getWalletMember($member, $totalFeeToDeduct);
+            if (!$walletMember->skip_credit_consumption) {
+                $freshWalletMember = Member::where('id', $walletMember->id)->lockForUpdate()->first();
+                if ($freshWalletMember->credit < $totalFeeToDeduct) {
+                    throw new \Exception('Insufficient wallet balance. Please add funds before accepting this training invitation.');
+                }
+
+                $freshWalletMember->credit = round($freshWalletMember->credit - $totalFeeToDeduct, 2);
+                // Credit-only update: avoid Member::saved → InvitationSyncService deleting
+                // still-open invites mid-accept (orphan debit / missing Accepted status).
+                $freshWalletMember->saveQuietly();
+
+                $currency = Setting::where('key', 'currency')->value('value') ?? '$';
+                $discountApplied = round(max(0, $totalOriginalFee - $totalFeeToDeduct), 2);
+                $description = 'Training program invitation accepted for ' . $member->name . ': ' . implode(', ', $trainingNames) . ' (Training Fee: ' . $currency . number_format($totalOriginalFee, 2) . ', Discount: ' . $currency . number_format($discountApplied, 2) . ', Amount Debited: ' . $currency . number_format($totalFeeToDeduct, 2) . ')';
+                if (strlen($description) > 255) {
+                    $description = substr($description, 0, 252) . '...';
+                }
+
+                $transaction = Transaction::create([
+                    'id' => 't_' . Str::random(8),
+                    'member_id' => $freshWalletMember->id,
+                    'type' => 'debit',
+                    'amount' => $totalFeeToDeduct,
+                    'description' => $description,
+                    'date' => now(),
+                ]);
+
+                try {
+                    MailHelper::sendTransactionEmail($freshWalletMember, $transaction);
+                } catch (\Exception $e) {
+                    logger()->error("Transaction email failed for member {$freshWalletMember->id}: " . $e->getMessage());
+                }
+            }
+        }
+
+        $basePerSession = $count > 0 ? floor(($totalFeeToDeduct / $count) * 100) / 100 : 0;
+        $remainderCents = $count > 0 ? (int) round(($totalFeeToDeduct - ($basePerSession * $count)) * 100) : 0;
+
+        $holidayDates = Holiday::pluck('date')->toArray();
+        foreach ($mInvites->values() as $index => $inv) {
+            $trSession = Training::find($inv->training_id);
+            if ($trSession) {
+                $repW = max(1, (int)($trSession->repeat_weeks ?? 1));
+                $appDisc = $inv->apply_discount !== null ? (bool)$inv->apply_discount : (bool)$member->apply_discount;
+                $discountedMonthlyFee = $inv->calculated_monthly_fee !== null ? (float)$inv->calculated_monthly_fee : FeeHelper::forMember((float) $trSession->fees, $member, $appDisc);
+                $perSessAmount = round($basePerSession + ($index < $remainderCents ? 0.01 : 0.0), 2);
+
+                $inv->status = 'accepted';
+                $inv->accepted_monthly_fee = (float) $trSession->fees;
+                $inv->accepted_repeat_weeks = $repW;
+                $inv->accepted_per_session_fee = $perSessAmount;
+                $inv->accepted_amount = $perSessAmount;
+                if ($inv->apply_discount === null) {
+                    $inv->apply_discount = $appDisc;
+                    $inv->calculated_monthly_fee = $discountedMonthlyFee;
+                    $inv->calculated_per_session_fee = $perSessAmount;
+                }
+                $inv->save();
+
+                $sIso = \Carbon\Carbon::parse($trSession->start_date)->toDateString();
+                if (!in_array($sIso, $holidayDates)) {
+                    TrainingDate::firstOrCreate([
+                        'training_id' => $trSession->id,
+                        'member_id' => $memberId,
+                    ], [
+                        'id' => 'td_' . Str::random(8),
+                        'date' => \Carbon\Carbon::parse($trSession->start_date)->format('Y-m-d H:i:s'),
+                        'attended' => null,
+                    ]);
+                }
+            } else {
+                $inv->status = 'accepted';
+                $inv->save();
+            }
+        }
+
+        // For each accepted training program series/month, remove any remaining non-accepted invitations
+        // for this member. The member has accepted this month's enrollment with only the chosen sessions;
+        // any skipped/non-accepted sessions (e.g. past or unselected sessions like Oct 8) are Not Included
+        // and must not remain open or be re-offered automatically.
+        $trainingSeriesMonths = [];
+        foreach ($mInvites as $acceptedInv) {
+            $trObj = Training::find($acceptedInv->training_id);
+            if ($trObj) {
+                $pId = $trObj->parent_id ?: $trObj->id;
+                $ym = \Carbon\Carbon::parse($trObj->start_date)->format('Y-m');
+                $trainingSeriesMonths["{$pId}_{$ym}"] = ['parentId' => $pId, 'yearMonth' => $ym];
+            }
+        }
+
+        foreach ($trainingSeriesMonths as $item) {
+            $pId = $item['parentId'];
+            $ym = $item['yearMonth'];
+            $series = Training::where('parent_id', $pId)->orWhere('id', $pId)->get();
+            $monthSessionIds = $series->filter(function ($sItem) use ($ym) {
+                return \Carbon\Carbon::parse($sItem->start_date)->format('Y-m') === $ym;
+            })->pluck('id')->all();
+
+            TrainingInvitation::whereIn('training_id', $monthSessionIds)
+                ->where('member_id', $memberId)
+                ->where('status', '!=', 'accepted')
+                ->delete();
+        }
+
+        return null;
     }
 
     public function listUpdateRequests(?Request $request = null)
@@ -1730,6 +1750,7 @@ class TrainingController extends Controller
             $query->whereIn('member_id', $myMemberIds);
         }
 
+        /** @var \Illuminate\Database\Eloquent\Collection<int, TrainingUpdateRequest> $requests */
         $requests = $query->get();
         return response()->json($requests->map(fn(TrainingUpdateRequest $r) => $this->formatUpdateRequest($r)));
     }
@@ -2663,11 +2684,13 @@ class TrainingController extends Controller
             return;
         }
 
+        /** @var \Illuminate\Database\Eloquent\Collection<int, Training> $sessions */
         $sessions = Training::whereIn('id', $sessionIds)->orderBy('start_date', 'asc')->get();
         if ($sessions->isEmpty()) {
             return;
         }
 
+        /** @var \Illuminate\Database\Eloquent\Collection<int, TrainingInvitation> $invites */
         $invites = TrainingInvitation::whereIn('training_id', $sessionIds)
             ->where('status', 'accepted')
             ->lockForUpdate()
@@ -2681,6 +2704,7 @@ class TrainingController extends Controller
         }
 
         foreach ($invites->groupBy('member_id') as $memberId => $memberInvites) {
+            /** @var \Illuminate\Support\Collection<int, TrainingInvitation> $memberInvites */
             $member = Member::find($memberId);
             if (!$member) {
                 continue;

@@ -34,13 +34,28 @@ function RegisterPage() {
     address: "",
     password: "",
   });
+  const [registerJunior, setRegisterJunior] = useState(false);
+  const [junior, setJunior] = useState({
+    firstName: "",
+    lastName: "",
+    dob: "",
+    sex: "male" as "male" | "female",
+  });
   const [agreedToPrivacy, setAgreedToPrivacy] = useState(false);
   const update = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const updateJunior = (k: keyof typeof junior, v: string) =>
+    setJunior((p) => ({ ...p, [k]: v }));
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
+    }
+    if (registerJunior) {
+      if (!junior.firstName.trim() || !junior.lastName.trim() || !junior.dob) {
+        toast.error("Please complete all required junior personal information fields.");
+        return;
+      }
     }
     if (!agreedToPrivacy) {
       toast.error("Please agree to the Club Privacy Policy to continue.");
@@ -51,6 +66,17 @@ function RegisterPage() {
         ...f,
         agreedToPrivacy: true,
         privacy_policy_accepted: true,
+        ...(registerJunior
+          ? {
+              registerJunior: true,
+              junior: {
+                firstName: junior.firstName.trim(),
+                lastName: junior.lastName.trim(),
+                dob: junior.dob,
+                sex: junior.sex,
+              },
+            }
+          : {}),
       });
       toast.success("Registration submitted. Awaiting admin approval.");
       navigate({ to: "/login" });
@@ -188,6 +214,84 @@ function RegisterPage() {
             onChange={(e) => update("password", e.target.value)}
             className="border-[rgba(255,255,255,0.06)] focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] rounded-lg"
           />
+        </div>
+
+        <div className="space-y-3 pt-1">
+          <div className="flex items-start gap-2.5">
+            <Checkbox
+              id="register-junior"
+              checked={registerJunior}
+              onCheckedChange={(v) => setRegisterJunior(v === true)}
+              className="mt-0.5 border-[rgba(255,255,255,0.25)] data-[state=checked]:bg-[var(--primary)] data-[state=checked]:border-[var(--primary)]"
+            />
+            <label
+              htmlFor="register-junior"
+              className="text-sm leading-snug text-[#C4D4CF] cursor-pointer select-none"
+            >
+              Register a junior (kid) as well?{" "}
+              <span className="text-xs text-[#8A8A98]">(Optional, max 1)</span>
+            </label>
+          </div>
+
+          {registerJunior && (
+            <div className="rounded-lg border border-border/80 bg-muted/20 p-4 space-y-3">
+              <div className="text-[10px] font-semibold tracking-[0.1em] text-[var(--primary)] uppercase">
+                Junior Personal Information
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
+                    First name
+                  </Label>
+                  <Input
+                    required={registerJunior}
+                    value={junior.firstName}
+                    onChange={(e) => updateJunior("firstName", e.target.value)}
+                    className="border-[rgba(255,255,255,0.06)] focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
+                    Last name
+                  </Label>
+                  <Input
+                    required={registerJunior}
+                    value={junior.lastName}
+                    onChange={(e) => updateJunior("lastName", e.target.value)}
+                    className="border-[rgba(255,255,255,0.06)] focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
+                    Date of birth
+                  </Label>
+                  <Input
+                    required={registerJunior}
+                    type="date"
+                    value={junior.dob}
+                    onChange={(e) => updateJunior("dob", e.target.value)}
+                    className="bg-[#131916] border-[rgba(255,255,255,0.06)] focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] text-[#F1F0EE] rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
+                    Sex
+                  </Label>
+                  <Select value={junior.sex} onValueChange={(v) => updateJunior("sex", v)}>
+                    <SelectTrigger className="bg-[#131916] border-[rgba(255,255,255,0.06)] text-[#F1F0EE] rounded-lg">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-[#1A2120] border-[rgba(255,255,255,0.10)] text-[#F1F0EE]">
+                      <SelectItem value="male">Male</SelectItem>
+                      <SelectItem value="female">Female</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex items-start gap-2.5 pt-0.5">

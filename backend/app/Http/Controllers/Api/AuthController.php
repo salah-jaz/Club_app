@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Grade;
 use App\Models\Member;
 use App\Models\User;
 use App\Helpers\MailHelper;
@@ -118,7 +119,7 @@ class AuthController extends Controller
             }
         }
 
-        $request->validate([
+        $rules = [
             'firstName' => 'required|string|max:255',
             'lastName' => 'required|string|max:255',
             'nickname' => 'nullable|string|max:255',
@@ -128,7 +129,19 @@ class AuthController extends Controller
             'mobile' => 'required|string|max:20',
             'address' => 'required|string',
             'password' => 'required|string|min:6',
-        ]);
+            'registerJunior' => 'sometimes|boolean',
+        ];
+
+        $registerJunior = $request->boolean('registerJunior');
+        if ($registerJunior) {
+            $rules['junior'] = 'required|array';
+            $rules['junior.firstName'] = 'required|string|max:255';
+            $rules['junior.lastName'] = 'required|string|max:255';
+            $rules['junior.dob'] = 'required|date';
+            $rules['junior.sex'] = 'required|in:male,female';
+        }
+
+        $request->validate($rules);
 
         $privacyAccepted = $request->boolean('agreedToPrivacy')
             || $request->boolean('privacy_policy_accepted')
@@ -141,6 +154,33 @@ class AuthController extends Controller
             throw ValidationException::withMessages([
                 'agreedToPrivacy' => ['You must agree to the Club Privacy Policy to continue.'],
             ]);
+        }
+
+        $juniorData = null;
+        if ($registerJunior) {
+            $juniorInput = $request->input('junior', []);
+            $dobFormatted = \Carbon\Carbon::parse($juniorInput['dob'])->format('Y-m-d');
+            $firstNameTrimmed = mb_strtolower(trim((string) $juniorInput['firstName']));
+            $lastNameTrimmed = mb_strtolower(trim((string) $juniorInput['lastName']));
+
+            $duplicateExists = Member::where('member_type', 'junior')
+                ->whereRaw('LOWER(TRIM(first_name)) = ?', [$firstNameTrimmed])
+                ->whereRaw('LOWER(TRIM(last_name)) = ?', [$lastNameTrimmed])
+                ->whereDate('dob', $dobFormatted)
+                ->exists();
+
+            if ($duplicateExists) {
+                throw ValidationException::withMessages([
+                    'junior.firstName' => ['This junior is already registered under another member. Duplicate registration is not allowed.'],
+                ]);
+            }
+
+            $juniorData = [
+                'first_name' => trim((string) $juniorInput['firstName']),
+                'last_name' => trim((string) $juniorInput['lastName']),
+                'dob' => $dobFormatted,
+                'sex' => $juniorInput['sex'],
+            ];
         }
 
         $attributes = [
@@ -162,7 +202,37 @@ class AuthController extends Controller
             $attributes['privacy_accepted_at'] = now();
         }
 
-        $user = User::create($attributes);
+        $user = DB::transaction(function () use ($attributes, $juniorData) {
+            $createdUser = User::create($attributes);
+
+            if ($juniorData !== null) {
+                $defaultGrade = Grade::where('type', 'junior')->first()?->name ?? 'Beginner';
+                Member::create([
+                    'id' => 'm_' . Str::random(8),
+                    'user_id' => $createdUser->id,
+                    'parent_member_id' => null, // linked automatically once adult parent is approved
+                    'first_name' => $juniorData['first_name'],
+                    'last_name' => $juniorData['last_name'],
+                    'dob' => $juniorData['dob'],
+                    'email' => $createdUser->email,
+                    'mobile' => $createdUser->mobile ?? '',
+                    'sex' => $juniorData['sex'],
+                    'member_type' => 'junior',
+                    'membership' => false,
+                    'training_eligible' => false,
+                    'play_eligible' => false,
+                    'grade' => $defaultGrade,
+                    'bi_member_id' => null,
+                    'nickname' => null,
+                    'status' => 'pending',
+                    'credit' => 0.00,
+                    'skip_credit_consumption' => false,
+                    'apply_discount' => false,
+                ]);
+            }
+
+            return $createdUser;
+        });
 
         try {
             MailHelper::sendRegistrationEmail($user);

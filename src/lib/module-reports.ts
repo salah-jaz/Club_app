@@ -429,88 +429,107 @@ export function exportTrainingsReport(
 
   const filtered = filterTrainingsForReport(trainings, invites, filters);
 
-  const sorted = [...filtered].sort((a, b) => {
+  const compareTrainings = (a: Training, b: Training) => {
     const diff = parseReportDateTimeMs(a.startDate) - parseReportDateTimeMs(b.startDate);
     if (diff !== 0) return diff;
     const endDiff = parseReportDateTimeMs(a.endDate) - parseReportDateTimeMs(b.endDate);
     if (endDiff !== 0) return endDiff;
     return (a.name || "").localeCompare(b.name || "") || (a.id || "").localeCompare(b.id || "");
-  });
+  };
 
-  const rows = sorted.map((t) => {
-    const repWeeks = Math.max(1, Math.min(5, t.repeatWeeks || 3));
-    const feePerWeek = (t.fees || 0) / repWeeks;
+  // Group sessions by training series (parentId || id) and month (matching Trainings list cards)
+  const groupedMap = new Map<string, Training[]>();
+  for (const t of filtered) {
+    const d = new Date(t.startDate);
+    const monthKey = Number.isNaN(d.getTime())
+      ? "unknown"
+      : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const groupKey = `${t.parentId || t.id}::${monthKey}`;
+    if (!groupedMap.has(groupKey)) groupedMap.set(groupKey, []);
+    groupedMap.get(groupKey)!.push(t);
+  }
 
-    const sessionAcceptedInvites = invites.filter(
-      (i) => i.trainingId === t.id && i.status === "accepted",
-    );
-    const acceptedPlayerCount = new Set(sessionAcceptedInvites.map((i) => i.memberId)).size;
+  const orderedGroups = Array.from(groupedMap.values())
+    .map((group) => [...group].sort(compareTrainings))
+    .sort((ga, gb) => compareTrainings(ga[0], gb[0]));
 
-    let sessionRetained = 0;
-    const memberInvitesMap = new Map<string, typeof invites>();
-    for (const inv of sessionAcceptedInvites) {
-      if (!memberInvitesMap.has(inv.memberId)) {
-        memberInvitesMap.set(inv.memberId, []);
-      }
-      memberInvitesMap.get(inv.memberId)!.push(inv);
-    }
+  const rows = orderedGroups.flatMap((group) =>
+    group.map((t, index) => {
+      const isFirstInGroup = index === 0;
+      const repWeeks = Math.max(1, Math.min(5, t.repeatWeeks || 3));
+      const feePerWeek = (t.fees || 0) / repWeeks;
 
-    for (const [memberId, memberInvs] of memberInvitesMap.entries()) {
-      const m = members.find((mb) => mb.id === memberId);
-      if (!m || m.skipCreditConsumption) continue;
+      const sessionAcceptedInvites = invites.filter(
+        (i) => i.trainingId === t.id && i.status === "accepted",
+      );
+      const acceptedPlayerCount = new Set(sessionAcceptedInvites.map((i) => i.memberId)).size;
 
-      let memberPaidForSession = 0;
-      for (const inv of memberInvs) {
-        if (inv.acceptedAmount !== undefined && inv.acceptedAmount !== null) {
-          memberPaidForSession += inv.acceptedAmount;
-        } else if (inv.acceptedPerSessionFee !== undefined && inv.acceptedPerSessionFee !== null) {
-          memberPaidForSession += inv.acceptedPerSessionFee;
-        } else if (inv.acceptedMonthlyFee && inv.acceptedRepeatWeeks) {
-          memberPaidForSession += inv.acceptedMonthlyFee / inv.acceptedRepeatWeeks;
-        } else {
-          memberPaidForSession += feePerWeek;
+      let sessionRetained = 0;
+      const memberInvitesMap = new Map<string, typeof invites>();
+      for (const inv of sessionAcceptedInvites) {
+        if (!memberInvitesMap.has(inv.memberId)) {
+          memberInvitesMap.set(inv.memberId, []);
         }
+        memberInvitesMap.get(inv.memberId)!.push(inv);
       }
 
-      const memberName = `${m.firstName} ${m.lastName}`;
-      const relevantRefunds = transactions.filter((txn) => {
-        if (txn.type !== "refund") return false;
-        if (!txn.description.includes(memberName)) return false;
-        return Boolean(t.name) && txn.description.includes(t.name);
-      });
+      for (const [memberId, memberInvs] of memberInvitesMap.entries()) {
+        const m = members.find((mb) => mb.id === memberId);
+        if (!m || m.skipCreditConsumption) continue;
 
-      const memberRefundsForSession = relevantRefunds.reduce((sum, txn) => sum + txn.amount, 0);
+        let memberPaidForSession = 0;
+        for (const inv of memberInvs) {
+          if (inv.acceptedAmount !== undefined && inv.acceptedAmount !== null) {
+            memberPaidForSession += inv.acceptedAmount;
+          } else if (inv.acceptedPerSessionFee !== undefined && inv.acceptedPerSessionFee !== null) {
+            memberPaidForSession += inv.acceptedPerSessionFee;
+          } else if (inv.acceptedMonthlyFee && inv.acceptedRepeatWeeks) {
+            memberPaidForSession += inv.acceptedMonthlyFee / inv.acceptedRepeatWeeks;
+          } else {
+            memberPaidForSession += feePerWeek;
+          }
+        }
 
-      sessionRetained += Math.max(0, memberPaidForSession - memberRefundsForSession);
-    }
+        const memberName = `${m.firstName} ${m.lastName}`;
+        const relevantRefunds = transactions.filter((txn) => {
+          if (txn.type !== "refund") return false;
+          if (!txn.description.includes(memberName)) return false;
+          return Boolean(t.name) && txn.description.includes(t.name);
+        });
 
-    return {
-      name: t.name,
-      start: formatReportDateTime(t.startDate),
-      end: formatReportDateTime(t.endDate),
-      coach: t.coach || "—",
-      location: t.location || "—",
-      type: t.targetType || "adult",
-      status: t.status,
-      slots: `${acceptedPlayerCount}/${t.slots || 0}`,
-      fees: fmtMoney(t.fees || 0),
-      acceptedPlayerCount,
-      feesPerWeek: fmtMoney(feePerWeek),
-      netAmount: fmtMoney(sessionRetained),
-    };
-  });
+        const memberRefundsForSession = relevantRefunds.reduce((sum, txn) => sum + txn.amount, 0);
+
+        sessionRetained += Math.max(0, memberPaidForSession - memberRefundsForSession);
+      }
+
+      return {
+        name: isFirstInGroup ? t.name : "",
+        start: formatReportDateTime(t.startDate),
+        end: formatReportDateTime(t.endDate),
+        coach: isFirstInGroup ? t.coach || "—" : "",
+        location: isFirstInGroup ? t.location || "—" : "",
+        type: isFirstInGroup ? t.targetType || "adult" : "",
+        status: isFirstInGroup ? t.status : "",
+        slots: isFirstInGroup ? t.slots || 0 : "",
+        fees: isFirstInGroup ? fmtMoney(t.fees || 0) : "",
+        acceptedPlayerCount,
+        feesPerWeek: fmtMoney(feePerWeek),
+        netAmount: fmtMoney(sessionRetained),
+      };
+    }),
+  );
   exportRows(
     "Trainings Report",
     "trainings_report",
     [
       { key: "name", header: "Program", width: 35 },
-      { key: "start", header: "Start", width: 30 },
+      { key: "fees", header: "Training Fees", width: 20, align: "right" },
       { key: "coach", header: "Coach", width: 25 },
       { key: "location", header: "Location", width: 30 },
       { key: "type", header: "Type", width: 15 },
       { key: "status", header: "Status", width: 17 },
-      { key: "slots", header: "Slots", width: 15, align: "right" },
-      { key: "fees", header: "Fees", width: 20, align: "right" },
+      { key: "slots", header: "Total Capacity", width: 18, align: "right" },
+      { key: "start", header: "Start", width: 30 },
       { key: "acceptedPlayerCount", header: "Accepted Player Count", width: 28, align: "right" },
       { key: "feesPerWeek", header: "Fees Per Week", width: 24, align: "right" },
       { key: "netAmount", header: "Net Amount", width: 24, align: "right" },

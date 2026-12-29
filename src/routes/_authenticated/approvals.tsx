@@ -158,7 +158,19 @@ function Approvals() {
     setOpts(defaultApproveOptions(defaultGrade));
   };
 
+  const getPendingParentUser = (m: Member): User | undefined => {
+    if (m.parentMemberId || !m.userId) return undefined;
+    return s.users.find((u) => u.id === m.userId && u.status === "created");
+  };
+
   const openJuniorApprove = (m: Member) => {
+    const pendingParent = getPendingParentUser(m);
+    if (pendingParent) {
+      toast.error(
+        `Please approve the adult parent (${pendingParent.firstName} ${pendingParent.lastName}) first before approving this junior.`,
+      );
+      return;
+    }
     setJuniorTarget(m);
     setJuniorOpts({
       membership: m.membership ?? false,
@@ -183,7 +195,13 @@ function Approvals() {
   };
 
   const parentName = (m: Member) => {
-    if (!m.parentMemberId) return "—";
+    if (!m.parentMemberId) {
+      const pendingParent = getPendingParentUser(m);
+      if (pendingParent) {
+        return `${pendingParent.firstName} ${pendingParent.lastName} (Pending)`;
+      }
+      return "—";
+    }
     const p = s.members.find((x) => x.id === m.parentMemberId);
     return p ? `${p.firstName} ${p.lastName}` : m.parentMemberId;
   };

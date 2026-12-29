@@ -63,12 +63,12 @@ function ReportStatusBadge({ status }: { status: string }) {
   const normalized = (status || "").toLowerCase();
   const styles =
     normalized === "closed" || normalized === "completed" || normalized === "finished"
-      ? "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+      ? "bg-slate-500/10 text-slate-300 [.light_&]:text-slate-600 border-slate-500/20"
       : normalized === "released" || normalized === "published" || normalized === "open"
-        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20"
+        ? "bg-emerald-500/10 text-emerald-300 [.light_&]:text-emerald-700 border-emerald-500/20"
         : normalized === "cancelled"
-          ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20"
-          : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20";
+          ? "bg-rose-500/10 text-rose-300 [.light_&]:text-rose-700 border-rose-500/20"
+          : "bg-amber-500/10 text-amber-300 [.light_&]:text-amber-700 border-amber-500/20";
 
   return (
     <span
@@ -85,6 +85,9 @@ function ReportStatusBadge({ status }: { status: string }) {
 export function ReportsPage() {
   const currentUser = useCurrentUser();
   const activeRole = useStore((s) => s.activeRole) || currentUser?.role;
+  const appName = useStore((s) => s.appName);
+  const appLogoText = useStore((s) => s.appLogoText);
+  const appLogoBase64 = useStore((s) => s.appLogoBase64);
   const canReports = useCanModule("reports");
 
   const [selectedMonth, setSelectedMonth] = useState<string>(currentYearMonth);
@@ -170,8 +173,8 @@ export function ReportsPage() {
         `/reports/monthly?month=${encodeURIComponent(selectedMonth)}`,
       );
       setReport(fresh);
-      downloadMonthlyReportPdf(fresh);
-      toast.success(`PDF report downloaded (${fresh.monthLabel})`);
+      await downloadMonthlyReportPdf(fresh, { appName, appLogoText, appLogoBase64 });
+      toast.success(`PDF report downloaded (${fresh.monthFullLabel || fresh.monthLabel})`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to download PDF report.";
       toast.error(msg);
@@ -217,7 +220,7 @@ export function ReportsPage() {
               size="sm"
               onClick={() => void handleDownloadExcel()}
               disabled={downloadingExcel || loading}
-              className="h-9 px-3.5 text-xs font-semibold border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+              className="h-9 px-3.5 text-xs font-semibold border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 [.light_&]:text-emerald-700 cursor-pointer"
             >
               <FileSpreadsheet className="size-3.5 mr-1.5" />
               {downloadingExcel ? "Exporting..." : "Download Excel"}
@@ -352,24 +355,24 @@ export function ReportsPage() {
             <span
               className={
                 isProfit
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : "text-rose-700 dark:text-rose-300"
+                  ? "text-emerald-300 [.light_&]:text-emerald-700"
+                  : "text-rose-300 [.light_&]:text-rose-700"
               }
             >
               Balance (Profit)
             </span>
             {isProfit ? (
-              <TrendingUp className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+              <TrendingUp className="size-3.5 text-emerald-400 [.light_&]:text-emerald-600" />
             ) : (
-              <TrendingDown className="size-3.5 text-rose-600 dark:text-rose-400" />
+              <TrendingDown className="size-3.5 text-rose-400 [.light_&]:text-rose-600" />
             )}
           </div>
           <div
             className={cn(
               "text-lg font-bold mt-1.5 tabular-nums",
               isProfit
-                ? "text-emerald-700 dark:text-emerald-300"
-                : "text-rose-700 dark:text-rose-300",
+                ? "text-emerald-300 [.light_&]:text-emerald-700"
+                : "text-rose-300 [.light_&]:text-rose-700",
             )}
           >
             {money(totals.balance)}
@@ -422,10 +425,10 @@ export function ReportsPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs sm:text-[13px] border-collapse">
                       <thead>
-                        <tr className="bg-orange-500/12 dark:bg-orange-500/15 border-b border-border text-foreground">
+                        <tr className="bg-orange-500/15 [.light_&]:bg-orange-500/12 border-b border-border text-foreground">
                           <th className="px-4 py-2.5 text-left font-semibold">
                             <span className="inline-flex items-center gap-1.5">
-                              <GraduationCap className="size-3.5 text-orange-600 dark:text-orange-400" />
+                              <GraduationCap className="size-3.5 text-orange-400 [.light_&]:text-orange-600" />
                               Trainings
                             </span>
                           </th>
@@ -462,7 +465,7 @@ export function ReportsPage() {
                         )}
                       </tbody>
                       <tfoot>
-                        <tr className="bg-slate-100 dark:bg-slate-800/70 border-t border-border font-bold text-foreground">
+                        <tr className="bg-slate-800/70 [.light_&]:bg-slate-100 border-t border-border font-bold text-foreground">
                           <td className="px-4 py-2.5">Total 1</td>
                           <td className="px-3 py-2.5" />
                           <td className="px-4 py-2.5 text-right tabular-nums">
@@ -479,10 +482,10 @@ export function ReportsPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs sm:text-[13px] border-collapse">
                       <thead>
-                        <tr className="bg-orange-500/12 dark:bg-orange-500/15 border-b border-border text-foreground">
+                        <tr className="bg-orange-500/15 [.light_&]:bg-orange-500/12 border-b border-border text-foreground">
                           <th className="px-4 py-2.5 text-left font-semibold">
                             <span className="inline-flex items-center gap-1.5">
-                              <CalendarDays className="size-3.5 text-orange-600 dark:text-orange-400" />
+                              <CalendarDays className="size-3.5 text-orange-400 [.light_&]:text-orange-600" />
                               Play Session
                             </span>
                           </th>
@@ -519,7 +522,7 @@ export function ReportsPage() {
                         )}
                       </tbody>
                       <tfoot>
-                        <tr className="bg-slate-100 dark:bg-slate-800/70 border-t border-border font-bold text-foreground">
+                        <tr className="bg-slate-800/70 [.light_&]:bg-slate-100 border-t border-border font-bold text-foreground">
                           <td className="px-4 py-2.5">Total 2</td>
                           <td className="px-3 py-2.5" />
                           <td className="px-4 py-2.5 text-right tabular-nums">
@@ -532,7 +535,7 @@ export function ReportsPage() {
                 </div>
 
                 {/* Combined Total (Total 1 + Total 2) */}
-                <div className="rounded-xl border border-slate-300/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 px-4 py-3 flex items-center justify-between gap-4">
+                <div className="rounded-xl border border-slate-700 [.light_&]:border-slate-300/80 bg-slate-800/80 [.light_&]:bg-slate-100 px-4 py-3 flex items-center justify-between gap-4">
                   <span className="text-sm font-bold text-foreground">
                     Total (Total 1 + Total 2)
                   </span>
@@ -549,10 +552,10 @@ export function ReportsPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs sm:text-[13px] border-collapse">
                       <thead>
-                        <tr className="bg-orange-500/12 dark:bg-orange-500/15 border-b border-border text-foreground">
+                        <tr className="bg-orange-500/15 [.light_&]:bg-orange-500/12 border-b border-border text-foreground">
                           <th className="px-4 py-2.5 text-left font-semibold">
                             <span className="inline-flex items-center gap-1.5">
-                              <Receipt className="size-3.5 text-orange-600 dark:text-orange-400" />
+                              <Receipt className="size-3.5 text-orange-400 [.light_&]:text-orange-600" />
                               Expense
                             </span>
                           </th>
@@ -583,7 +586,7 @@ export function ReportsPage() {
                         )}
                       </tbody>
                       <tfoot>
-                        <tr className="bg-slate-100 dark:bg-slate-800/70 border-t border-border font-bold text-foreground">
+                        <tr className="bg-slate-800/70 [.light_&]:bg-slate-100 border-t border-border font-bold text-foreground">
                           <td className="px-4 py-2.5">Total</td>
                           <td className="px-4 py-2.5 text-right tabular-nums">
                             {money(totals.expenseTotal)}
@@ -621,8 +624,8 @@ export function ReportsPage() {
                     className={cn(
                       "px-4 py-3.5 flex items-center justify-between gap-4",
                       isProfit
-                        ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-                        : "bg-rose-500/15 text-rose-800 dark:text-rose-200",
+                        ? "bg-emerald-500/15 text-emerald-200 [.light_&]:text-emerald-800"
+                        : "bg-rose-500/15 text-rose-200 [.light_&]:text-rose-800",
                     )}
                   >
                     <div className="flex items-center gap-2 font-bold text-sm">
