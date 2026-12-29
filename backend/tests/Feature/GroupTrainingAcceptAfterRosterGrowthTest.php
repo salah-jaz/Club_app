@@ -208,14 +208,37 @@ class GroupTrainingAcceptAfterRosterGrowthTest extends TestCase
             );
         }
 
-        // Grow Team A 2 → 4 (capacity should become 4; invites for new members)
+        // Grow Team A 2 → 4: already-created training stays frozen at slots=2 and original roster.
         $group->members()->sync([$j1->id, $j2->id, $j3->id, $j4->id]);
-        $this->assertSame(4, (int) $sessions[0]->fresh()->slots);
+        $this->assertSame(2, (int) $sessions[0]->fresh()->slots);
+        $this->assertEqualsCanonicalizing([$j1->id, $j2->id], $sessions[0]->fresh()->group_member_ids);
+
+        // A NEW training created with the grown group picks up slots=4 and all 4 members.
+        $newCreate = $this->actingAs($this->admin)->postJson('/api/trainings', [
+            'name' => 'Team A Training v2',
+            'startDate' => '2026-11-05 14:00:00',
+            'endDate' => '2026-11-19',
+            'repeatWeeks' => 3,
+            'repeatMonths' => 1,
+            'slots' => 4,
+            'duration' => '1 hour',
+            'fees' => 90.0,
+            'coach' => 'Coach',
+            'location' => 'Main Hall',
+            'targetType' => 'junior',
+            'isGroupTraining' => true,
+            'leagueGroupIds' => [$group->id],
+        ]);
+        $newCreate->assertStatus(201);
+        $newParentId = $newCreate->json('id');
+        $newSessions = Training::where('parent_id', $newParentId)->orWhere('id', $newParentId)->orderBy('start_date')->get();
+        $this->assertSame(4, (int) $newSessions[0]->slots);
+        $this->assertEqualsCanonicalizing([$j1->id, $j2->id, $j3->id, $j4->id], $newSessions[0]->group_member_ids);
 
         foreach ([$j3, $j4] as $junior) {
-            $this->actingAs($this->admin)->postJson("/api/trainings/{$sessions[0]->id}/update-member-invitation", [
+            $this->actingAs($this->admin)->postJson("/api/trainings/{$newSessions[0]->id}/update-member-invitation", [
                 'memberId' => $junior->id,
-                'sessionIds' => $sessions->pluck('id')->all(),
+                'sessionIds' => $newSessions->pluck('id')->all(),
             ])->assertOk();
         }
 
@@ -295,12 +318,35 @@ class GroupTrainingAcceptAfterRosterGrowthTest extends TestCase
             ])->assertOk();
         }
 
+        // Growing the group does not alter the already-created training snapshot or capacity.
         $group->members()->sync([$a1->id, $a2->id, $a3->id, $a4->id]);
-        $this->assertSame(4, (int) $sessions[0]->fresh()->slots);
+        $this->assertSame(2, (int) $sessions[0]->fresh()->slots);
+        $this->assertEqualsCanonicalizing([$a1->id, $a2->id], $sessions[0]->fresh()->group_member_ids);
 
-        $this->actingAs($this->admin)->postJson("/api/trainings/{$sessions[0]->id}/update-member-invitation", [
+        // A NEW training created with the grown group includes a3 (training_eligible=false).
+        $newCreate = $this->actingAs($this->admin)->postJson('/api/trainings', [
+            'name' => 'Adult Team Training v2',
+            'startDate' => '2026-11-05 14:00:00',
+            'endDate' => '2026-11-19',
+            'repeatWeeks' => 3,
+            'repeatMonths' => 1,
+            'slots' => 4,
+            'duration' => '1 hour',
+            'fees' => 90.0,
+            'coach' => 'Coach',
+            'location' => 'Main Hall',
+            'targetType' => 'adult',
+            'isGroupTraining' => true,
+            'leagueGroupIds' => [$group->id],
+        ]);
+        $newCreate->assertStatus(201);
+        $newParentId = $newCreate->json('id');
+        $newSessions = Training::where('parent_id', $newParentId)->orWhere('id', $newParentId)->orderBy('start_date')->get();
+        $this->assertSame(4, (int) $newSessions[0]->slots);
+
+        $this->actingAs($this->admin)->postJson("/api/trainings/{$newSessions[0]->id}/update-member-invitation", [
             'memberId' => $a3->id,
-            'sessionIds' => $sessions->pluck('id')->all(),
+            'sessionIds' => $newSessions->pluck('id')->all(),
         ])->assertOk();
 
         $creditBefore = (float) $a3->fresh()->credit;
@@ -390,11 +436,11 @@ class GroupTrainingAcceptAfterRosterGrowthTest extends TestCase
     }
 
     /**
-     * Regression: month bulk-accept must use live roster capacity on finished weekly
-     * sessions. Stale trainings.slots (e.g. 4 after roster grew to 6) must not block
-     * the 5th/6th member when accepted unique count is still below roster size.
+     * Group training capacity stays frozen at the creation-time snapshot even when
+     * the group later grows (e.g. 4 → 6). Both finished and upcoming sessions of
+     * the existing training preserve slots=4; a newly created training picks up 6.
      */
-    public function test_month_bulk_accept_allows_new_member_when_finished_sessions_have_stale_slots(): void
+    public function test_existing_training_keeps_creation_capacity_after_roster_growth(): void
     {
         [$u1, $p1, $j1] = $this->makeParentAndJunior('f1');
         [$u2, $p2, $j2] = $this->makeParentAndJunior('f2');
@@ -448,89 +494,51 @@ class GroupTrainingAcceptAfterRosterGrowthTest extends TestCase
             ])->assertOk();
         }
 
-        foreach ($sessions as $session) {
-            $this->assertSame(
-                4,
-                TrainingInvitation::where('training_id', $session->id)->where('status', 'accepted')->distinct('member_id')->count('member_id')
-            );
-        }
-
-        // Roster grows 4 → 6; persist stale column slots=4 to mimic production after growth.
+        // Roster grows 4 → 6; existing training must stay at slots=4 and original 4 members.
         $group->members()->sync([$j1->id, $j2->id, $j3->id, $j4->id, $j5->id, $j6->id]);
-        DB::table('trainings')->whereIn('id', $sessions->pluck('id'))->update(['slots' => 4]);
 
         // Mid-month: earlier weekly sessions are finished; later ones still upcoming.
         Carbon::setTestNow(Carbon::parse('2026-11-18 13:00:00', SessionTimingHelper::clubTimezone()));
 
-        $finished = $sessions->filter(
-            fn (Training $tr) => SessionTimingHelper::trainingSessionPhase($tr->fresh()) === SessionTimingHelper::PHASE_FINISHED
-        );
-        $upcoming = $sessions->filter(
-            fn (Training $tr) => SessionTimingHelper::trainingSessionPhase($tr->fresh()) === SessionTimingHelper::PHASE_UPCOMING
-        );
-        $this->assertGreaterThanOrEqual(1, $finished->count());
-        $this->assertGreaterThanOrEqual(1, $upcoming->count());
-
-        foreach ($finished as $session) {
+        foreach ($sessions as $session) {
             $fresh = $session->fresh();
             $this->assertSame(4, (int) $fresh->getRawOriginal('slots'));
-            $this->assertSame(6, (int) $fresh->slots, 'Finished sessions must expose live roster capacity');
-            $this->assertSame(6, $fresh->resolveGroupRosterCapacity());
-        }
-        foreach ($upcoming as $session) {
-            $fresh = $session->fresh();
-            $this->assertSame(6, (int) $fresh->slots, 'Upcoming sessions must expose live roster capacity');
-        }
-
-        foreach ([$j5, $j6] as $junior) {
-            $this->actingAs($this->admin)->postJson("/api/trainings/{$sessions[0]->id}/update-member-invitation", [
-                'memberId' => $junior->id,
-                'sessionIds' => $sessions->pluck('id')->all(),
-            ])->assertOk();
-        }
-
-        $creditBefore = (float) $p5->fresh()->credit;
-        $ids5 = TrainingInvitation::where('member_id', $j5->id)->where('status', 'open')->pluck('id')->all();
-        $this->assertCount(5, $ids5, 'Open invites must include finished and upcoming sessions');
-
-        $res = $this->actingAs($u5)->postJson('/api/training-invitations/respond-bulk', [
-            'inviteIds' => $ids5,
-            'status' => 'accepted',
-        ]);
-        $res->assertOk();
-        $res->assertJsonMissing(['message' => 'Maximum players already accepted for this training.']);
-
-        $this->assertSame(
-            5,
-            TrainingInvitation::where('member_id', $j5->id)->where('status', 'accepted')->count()
-        );
-        $this->assertSame(1, Transaction::where('member_id', $p5->id)->where('type', 'debit')->count());
-        $this->assertSame(100.0, round($creditBefore - (float) $p5->fresh()->credit, 2));
-
-        // 6th member still fits under live capacity of 6.
-        $ids6 = TrainingInvitation::where('member_id', $j6->id)->where('status', 'open')->pluck('id')->all();
-        $this->actingAs($u6)->postJson('/api/training-invitations/respond-bulk', [
-            'inviteIds' => $ids6,
-            'status' => 'accepted',
-        ])->assertOk();
-
-        foreach ($sessions as $session) {
-            $accepted = TrainingInvitation::where('training_id', $session->id)
-                ->where('status', 'accepted')
-                ->distinct('member_id')
-                ->count('member_id');
-            $this->assertSame(6, $accepted);
-            $this->assertSame(6, (int) $session->fresh()->slots);
+            $this->assertSame(4, (int) $fresh->slots, 'Existing sessions must keep creation-time capacity');
+            $this->assertEqualsCanonicalizing(
+                [$j1->id, $j2->id, $j3->id, $j4->id],
+                $fresh->group_member_ids
+            );
         }
 
         $apiList = $this->actingAs($this->admin)->getJson('/api/trainings');
         $apiList->assertOk();
-        $finishedId = $finished->first()->id;
-        $apiFinished = collect($apiList->json())->firstWhere('id', $finishedId);
-        $apiUpcoming = collect($apiList->json())->firstWhere('id', $upcoming->first()->id);
-        $this->assertNotNull($apiFinished);
-        $this->assertNotNull($apiUpcoming);
-        $this->assertSame(6, (int) $apiFinished['slots'], 'API slots must match live roster for finished sessions');
-        $this->assertSame(6, (int) $apiUpcoming['slots'], 'API slots must match live roster for upcoming sessions');
+        foreach ($sessions as $session) {
+            $apiSession = collect($apiList->json())->firstWhere('id', $session->id);
+            $this->assertNotNull($apiSession);
+            $this->assertSame(4, (int) $apiSession['slots']);
+        }
+
+        // A NEW training created with the grown group uses slots=6 and all 6 members.
+        $newCreate = $this->actingAs($this->admin)->postJson('/api/trainings', [
+            'name' => 'December 2026(Monday)6:00PM',
+            'startDate' => '2026-12-07 19:00:00',
+            'endDate' => '2026-12-28',
+            'repeatWeeks' => 4,
+            'repeatMonths' => 1,
+            'slots' => 6,
+            'duration' => '1 hour',
+            'fees' => 100.0,
+            'coach' => 'Coach',
+            'location' => 'Main Hall',
+            'targetType' => 'junior',
+            'isGroupTraining' => true,
+            'leagueGroupIds' => [$group->id],
+        ]);
+        $newCreate->assertStatus(201);
+        $this->assertSame(6, (int) $newCreate->json('slots'));
+        $this->assertEqualsCanonicalizing(
+            [$j1->id, $j2->id, $j3->id, $j4->id, $j5->id, $j6->id],
+            $newCreate->json('groupMemberIds')
+        );
     }
 }

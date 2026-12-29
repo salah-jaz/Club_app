@@ -15,6 +15,7 @@ export const ADMIN_MODULE_BY_PATH: Record<string, string> = {
   approvals: "approvals",
   settings: "settings",
   "email-templates": "email_templates",
+  reports: "reports",
   "admin-management": "admin_management",
   backups: "backups",
 };
@@ -30,6 +31,7 @@ const ADMIN_HOME_ORDER = [
   "/transactions",
   "/approvals",
   "/email-templates",
+  "/reports",
   "/settings",
   "/backups",
   "/admin-management",
@@ -65,6 +67,14 @@ export function canModule(module: string): boolean {
       perms.some((p) => p.startsWith("backups."))
     );
   }
+  if (module === "reports") {
+    return (
+      CRUD_ACTIONS.some((action) => perms.includes(`transactions.${action}`)) ||
+      perms.some((p) => p.startsWith("transactions.")) ||
+      CRUD_ACTIONS.some((action) => perms.includes(`reports.${action}`)) ||
+      perms.some((p) => p.startsWith("reports."))
+    );
+  }
   return (
     CRUD_ACTIONS.some((action) => perms.includes(`${module}.${action}`)) ||
     perms.some((p) => p.startsWith(`${module}.`))
@@ -96,6 +106,14 @@ export function useCanModule(module: string): boolean {
       perms.some((p) => p.startsWith("settings.")) ||
       CRUD_ACTIONS.some((action) => perms.includes(`backups.${action}`)) ||
       perms.some((p) => p.startsWith("backups."))
+    );
+  }
+  if (module === "reports") {
+    return (
+      CRUD_ACTIONS.some((action) => perms.includes(`transactions.${action}`)) ||
+      perms.some((p) => p.startsWith("transactions.")) ||
+      CRUD_ACTIONS.some((action) => perms.includes(`reports.${action}`)) ||
+      perms.some((p) => p.startsWith("reports."))
     );
   }
   return (

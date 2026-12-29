@@ -179,6 +179,22 @@ function EditTraining() {
 
   const leagueUniqueMemberCount = leagueStats.uniqueCount;
 
+  const groupConfigChanged = useMemo(() => {
+    if (!tr) return false;
+    const oldIsGroup = Boolean(tr.isGroupTraining);
+    const oldTarget = (tr.targetType || "junior").toLowerCase();
+    const oldIds = [...new Set(tr.leagueGroupIds || [])].sort();
+    const newIds = [...new Set(f.leagueGroupIds || [])].sort();
+    return (
+      Boolean(f.isGroupTraining) !== oldIsGroup ||
+      f.targetType.toLowerCase() !== oldTarget ||
+      oldIds.length !== newIds.length ||
+      oldIds.some((id, idx) => id !== newIds[idx])
+    );
+  }, [tr, f.isGroupTraining, f.targetType, f.leagueGroupIds]);
+
+  const effectiveGroupSlots = tr && !groupConfigChanged ? tr.slots : leagueUniqueMemberCount;
+
   const repeatPreview = useMemo(() => {
     const weeks = Number(f.repeatWeeks);
     const months = Math.max(1, Math.min(24, Number(f.repeatMonths) || 1));
@@ -247,7 +263,7 @@ function EditTraining() {
         repeatWeeks: weeks,
         repeatMonths: Math.max(1, Math.min(24, Number(f.repeatMonths) || 1)),
         sessions: totalSessions,
-        slots: f.isGroupTraining ? leagueUniqueMemberCount : f.slots,
+        slots: f.isGroupTraining ? effectiveGroupSlots : f.slots,
         duration: f.duration,
         fees: f.fees,
         coach: f.coach,
@@ -473,20 +489,22 @@ function EditTraining() {
                 required
                 type="number"
                 min={f.isGroupTraining ? 0 : 1}
-                value={f.isGroupTraining ? leagueUniqueMemberCount : f.slots}
+                value={f.isGroupTraining ? effectiveGroupSlots : f.slots}
                 onChange={(e) => set("slots", +e.target.value)}
                 readOnly={f.isGroupTraining}
                 className={`bg-[#1A2120] border-[rgba(255,255,255,0.06)] focus:border-[#10B981] text-[#F1F0EE] rounded-lg font-mono ${f.isGroupTraining ? "opacity-75 cursor-not-allowed bg-[#131916]" : ""}`}
               />
               {f.isGroupTraining && (
                 <p className="text-[11px] text-[#34D399] leading-relaxed">
-                  {f.leagueGroupIds.length === 0
-                    ? "Select groups below to calculate max slots."
-                    : `Dynamic: ${leagueStats.uniqueCount} unique player${leagueStats.uniqueCount === 1 ? "" : "s"} across ${f.leagueGroupIds.length} selected group${f.leagueGroupIds.length === 1 ? "" : "s"}${
-                        leagueStats.sharedCount > 0
-                          ? ` (${leagueStats.totalSlots} total slots - ${leagueStats.sharedCount} shared member${leagueStats.sharedCount === 1 ? "" : "s"} counted once).`
-                          : "."
-                      }`}
+                  {!groupConfigChanged
+                    ? `Locked to creation-time group snapshot (${effectiveGroupSlots} slot${effectiveGroupSlots === 1 ? "" : "s"}).`
+                    : f.leagueGroupIds.length === 0
+                      ? "Select groups below to calculate max slots."
+                      : `Dynamic: ${leagueStats.uniqueCount} unique player${leagueStats.uniqueCount === 1 ? "" : "s"} across ${f.leagueGroupIds.length} selected group${f.leagueGroupIds.length === 1 ? "" : "s"}${
+                          leagueStats.sharedCount > 0
+                            ? ` (${leagueStats.totalSlots} total slots - ${leagueStats.sharedCount} shared member${leagueStats.sharedCount === 1 ? "" : "s"} counted once).`
+                            : "."
+                        }`}
                 </p>
               )}
             </div>
