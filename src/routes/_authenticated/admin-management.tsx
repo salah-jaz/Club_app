@@ -123,6 +123,8 @@ function PermissionMatrix({
 
   const moduleLabel = (m: string) => {
     if (m === "league_groups") return "Groups";
+    if (m === "reports") return "Overall Report";
+    if (m === "backups") return "Database Backups";
     return m.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   };
 

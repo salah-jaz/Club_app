@@ -87,7 +87,7 @@ function RegisterPage() {
 
   return (
     <AuthShell
-      title="Create account"
+      title="Create account (Adults)"
       subtitle="Submit your details — an admin will approve you shortly."
       footer={
         <>
@@ -126,17 +126,7 @@ function RegisterPage() {
             />
           </div>
         </div>
-        <div className="space-y-1.5">
-          <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
-            Nickname
-          </Label>
-          <Input
-            value={f.nickname}
-            onChange={(e) => update("nickname", e.target.value)}
-            className="border-[rgba(255,255,255,0.06)] focus:border-[#10B981] focus:ring-1 focus:ring-[#10B981] rounded-lg"
-            placeholder="Optional"
-          />
-        </div>
+        {/* Nickname field hidden as requested */}
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <Label className="text-[10px] font-medium tracking-[0.1em] text-[#8A8A98] uppercase">
@@ -228,8 +218,8 @@ function RegisterPage() {
               htmlFor="register-junior"
               className="text-sm leading-snug text-[#C4D4CF] cursor-pointer select-none"
             >
-              Register a junior (kid) as well?{" "}
-              <span className="text-xs text-[#8A8A98]">(Optional, max 1)</span>
+              Register a kid{" "}
+              <span className="text-xs text-[#8A8A98]">(Optional)</span>
             </label>
           </div>
 

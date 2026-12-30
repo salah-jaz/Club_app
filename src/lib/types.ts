@@ -57,6 +57,7 @@ export interface Member {
   dob: string;
   email: string;
   mobile?: string;
+  address?: string;
   sex: "male" | "female";
   memberType: MemberType;
   membership: boolean;

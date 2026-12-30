@@ -25,7 +25,7 @@ class MemberController extends Controller
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        $query = Member::query();
+        $query = Member::with('user:id,mobile,address');
 
         $isVolunteer = $authUser->role === 'volunteer';
 
@@ -1046,6 +1046,13 @@ class MemberController extends Controller
             $mobile = User::where('id', $m->user_id)->value('mobile') ?? '';
         }
 
+        $address = $m->address ?? null;
+        if (empty($address) && $m instanceof Member && $m->relationLoaded('user') && $m->user) {
+            $address = $m->user->address;
+        } elseif (empty($address) && $m instanceof Member && $m->user_id) {
+            $address = User::where('id', $m->user_id)->value('address') ?? '';
+        }
+
         return [
             'id' => $m->id,
             'userId' => $m->user_id,
@@ -1055,6 +1062,7 @@ class MemberController extends Controller
             'dob' => $m->dob,
             'email' => $m->email,
             'mobile' => $mobile ?? '',
+            'address' => $address ?? '',
             'sex' => $m->sex,
             'memberType' => $m->member_type,
             'membership' => (bool)$m->membership,
