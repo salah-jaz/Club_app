@@ -17,6 +17,8 @@ import {
   UserCog,
   FileText,
   Swords,
+  Database,
+  BarChart3,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useCurrentUser, useStore } from "@/lib/store";
@@ -60,7 +62,9 @@ export function MobileBottomNav() {
   const canTransactions = useCanModule("transactions");
   const canApprovals = useCanModule("approvals");
   const canEmailTemplates = useCanModule("email_templates");
+  const canReports = useCanModule("reports");
   const canSettings = useCanModule("settings");
+  const canBackups = useCanModule("backups");
   const canAdminManagement = useCanModule("admin_management");
   const leagueGroups = useStore((s) => s.leagueGroups);
   const hasGroupMembership = Array.isArray(leagueGroups) && leagueGroups.length > 0;
@@ -128,7 +132,9 @@ export function MobileBottomNav() {
       icon: Inbox,
       show: isAdmin && canEmailTemplates,
     },
+    { to: "/reports", label: "Overall Report", icon: BarChart3, show: isAdmin && canReports },
     { to: "/settings", label: "Settings", icon: Settings, show: isAdmin && canSettings },
+    { to: "/backups", label: "Database Backups", icon: Database, show: isAdmin && canBackups },
     {
       to: "/admin-management",
       label: "Club Admin",

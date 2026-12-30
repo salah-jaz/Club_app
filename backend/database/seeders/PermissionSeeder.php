@@ -27,6 +27,8 @@ class PermissionSeeder extends Seeder
         'approvals' => ['view', 'create', 'edit', 'delete'],
         'settings' => ['view', 'create', 'edit', 'delete'],
         'email_templates' => ['view', 'create', 'edit', 'delete'],
+        'reports' => ['view', 'create', 'edit', 'delete'],
+        'backups' => ['view', 'create', 'edit', 'delete'],
         'admin_management' => ['view', 'create', 'edit', 'delete'],
     ];
 
