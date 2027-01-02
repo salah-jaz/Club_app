@@ -5,6 +5,7 @@ const map: Record<string, string> = {
   active: "bg-[#2DD4BF]/10 text-[#2DD4BF] border-[#2DD4BF]/20",
   approved: "bg-[#2DD4BF]/10 text-[#2DD4BF] border-[#2DD4BF]/20",
   accepted: "bg-[#2DD4BF]/10 text-[#2DD4BF] border-[#2DD4BF]/20",
+  Accepted: "bg-[#2DD4BF]/10 text-[#2DD4BF] border-[#2DD4BF]/20",
   rotated: "bg-[#2DD4BF]/10 text-[#2DD4BF] border-[#2DD4BF]/20",
   published: "bg-[#818CF8]/10 text-[#A5B4FC] border-[#818CF8]/20",
   released: "bg-[#10B981]/10 text-[#10B981] border-[#10B981]/20",
@@ -38,6 +39,7 @@ type StatusKind = "default" | "invitation";
 function labelFor(status: string, kind: StatusKind): string {
   if (status === "cancelled") return "Cancelled";
   if (status === "Created") return "Created";
+  if (status === "Accepted") return "Accepted";
   if (status === "Scheduled") return "Scheduled";
   if (status === "Confirmed") return "Confirmed";
   if (status === "Completed") return "Completed";

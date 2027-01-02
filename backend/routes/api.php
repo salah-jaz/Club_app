@@ -11,6 +11,8 @@ use App\Http\Controllers\Api\TrainingController;
 use App\Http\Controllers\Api\SettingController;
 use App\Http\Controllers\Api\LeagueGroupController;
 use App\Http\Controllers\Api\FixtureController;
+use App\Http\Controllers\Api\FixtureTeamController;
+use App\Http\Controllers\Api\FixtureAwayTeamController;
 use App\Http\Controllers\Api\AdminRoleController;
 use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\SyncController;
@@ -38,6 +40,10 @@ Route::get('/policies/{type}', [PolicyController::class, 'show']);
 Route::get('/policies/{type}/preview', [PolicyController::class, 'preview']);
 Route::get('/policies/{type}/download', [PolicyController::class, 'download']);
 Route::get('/policies/{type}/external', [PolicyController::class, 'external']);
+
+// Public fixture proposal response routes (token-protected, one-time lock)
+Route::get('/fixture-proposal/{token}', [FixtureController::class, 'showProposal'])->middleware('throttle:60,1,fixture-proposal-view');
+Route::post('/fixture-proposal/{token}/select', [FixtureController::class, 'selectProposalDate'])->middleware('throttle:20,1,fixture-proposal-select');
 
 // Authenticated API routes
 Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
@@ -152,11 +158,24 @@ Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
     // Fixtures
     Route::get('/fixtures', [FixtureController::class, 'index']);
     Route::post('/fixtures/send-mail', [FixtureController::class, 'sendMail']);
+    Route::post('/fixtures/bulk-delete', [FixtureController::class, 'bulkDelete']);
     Route::get('/fixtures/{id}', [FixtureController::class, 'show']);
     Route::post('/fixtures', [FixtureController::class, 'store']);
     Route::match(['put', 'patch'], '/fixtures/{id}', [FixtureController::class, 'update']);
     Route::delete('/fixtures/{id}', [FixtureController::class, 'destroy']);
     Route::post('/fixtures/{id}/send-mail', [FixtureController::class, 'sendMail']);
+    Route::post('/fixtures/{id}/send-proposal', [FixtureController::class, 'sendProposal']);
+    Route::post('/fixtures/{id}/create-play-schedule', [FixtureController::class, 'createPlaySchedule']);
+
+    // Fixture Teams & Away Teams
+    Route::get('/fixture-teams', [FixtureTeamController::class, 'index']);
+    Route::post('/fixture-teams', [FixtureTeamController::class, 'store']);
+    Route::match(['put', 'patch'], '/fixture-teams/{id}', [FixtureTeamController::class, 'update']);
+    Route::delete('/fixture-teams/{id}', [FixtureTeamController::class, 'destroy']);
+    Route::get('/fixture-away-teams', [FixtureAwayTeamController::class, 'index']);
+    Route::post('/fixture-away-teams', [FixtureAwayTeamController::class, 'store']);
+    Route::match(['put', 'patch'], '/fixture-away-teams/{id}', [FixtureAwayTeamController::class, 'update']);
+    Route::delete('/fixture-away-teams/{id}', [FixtureAwayTeamController::class, 'destroy']);
 
     // Admin Roles CRUD
     Route::get('/admin-roles', [AdminRoleController::class, 'index']);

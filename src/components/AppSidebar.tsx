@@ -306,15 +306,17 @@ export function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   onClick={async () => {
+                    if (useStore.getState().isExitingImpersonation) return;
                     closeSidebarMobile();
                     try {
-                      const { returnPath } = await exitLoginAs();
+                      await exitLoginAs(async (returnPath) => {
+                        try {
+                          await navigate({ href: returnPath, replace: true } as never);
+                        } catch {
+                          await navigate({ to: "/members", replace: true });
+                        }
+                      });
                       toast.success("Returned to Admin account");
-                      try {
-                        await navigate({ href: returnPath, replace: true } as never);
-                      } catch {
-                        await navigate({ to: "/members", replace: true });
-                      }
                     } catch (err: unknown) {
                       const message =
                         err instanceof Error ? err.message : "Failed to exit impersonation mode.";

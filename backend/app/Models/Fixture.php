@@ -8,7 +8,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * @property string $id
  * @property string $name
- * @property string $date
+ * @property string|null $date
+ * @property array|null $proposed_dates
+ * @property array|null $proposal_slot_limits
  * @property string $league_group_id
  * @property string $match_type
  * @property string $venue_type
@@ -21,6 +23,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $opposition_captain_email
  * @property bool $email_sent
  * @property \Illuminate\Support\Carbon|null $email_sent_at
+ * @property string|null $proposal_token
+ * @property bool $proposal_sent
+ * @property \Illuminate\Support\Carbon|null $proposal_sent_at
+ * @property \Illuminate\Support\Carbon|null $proposal_expires_at
+ * @property string|null $proposal_selected_date
+ * @property \Illuminate\Support\Carbon|null $proposal_responded_at
+ * @property string|null $proposal_responded_by
+ * @property bool $proposal_locked
+ * @property string|null $play_schedule_id
  * @property string|null $result
  * @property string|null $home_team_name
  * @property int|null $home_total_matches
@@ -42,6 +53,8 @@ class Fixture extends Model
         'id',
         'name',
         'date',
+        'proposed_dates',
+        'proposal_slot_limits',
         'league_group_id',
         'match_type',
         'venue_type',
@@ -52,6 +65,15 @@ class Fixture extends Model
         'opposition_captain_email',
         'email_sent',
         'email_sent_at',
+        'proposal_token',
+        'proposal_sent',
+        'proposal_sent_at',
+        'proposal_expires_at',
+        'proposal_selected_date',
+        'proposal_responded_at',
+        'proposal_responded_by',
+        'proposal_locked',
+        'play_schedule_id',
         'grade',
         'status',
         'result',
@@ -65,13 +87,29 @@ class Fixture extends Model
         'visiting_total_points',
     ];
 
+    protected $hidden = [
+        'proposal_token',
+    ];
+
     protected $casts = [
+        'proposed_dates' => 'array',
+        'proposal_slot_limits' => 'array',
         'email_sent' => 'boolean',
         'email_sent_at' => 'datetime',
+        'proposal_sent' => 'boolean',
+        'proposal_sent_at' => 'datetime',
+        'proposal_expires_at' => 'datetime',
+        'proposal_responded_at' => 'datetime',
+        'proposal_locked' => 'boolean',
     ];
 
     public function leagueGroup(): BelongsTo
     {
         return $this->belongsTo(LeagueGroup::class, 'league_group_id');
+    }
+
+    public function playSchedule(): BelongsTo
+    {
+        return $this->belongsTo(PlaySchedule::class, 'play_schedule_id');
     }
 }

@@ -78,6 +78,7 @@ class SettingController extends Controller
             'coaches' => json_decode($dbSettings->get('coaches') ?? '', true) ?: ['Coach Lee', 'Coach Alex', 'Coach Sarah'],
             'matchTypes' => json_decode($dbSettings->get('match_types') ?? '', true) ?: ['Friendly', 'League', 'Tournament', 'Practice'],
             'venueTypes' => json_decode($dbSettings->get('venue_types') ?? '', true) ?: ['Home', 'Away'],
+            'proposalSlots' => $this->normalizeProposalSlots(json_decode($dbSettings->get('proposal_slots') ?? '', true)),
         ];
 
         foreach ($this->settingKeys as $camel => $snake) {
@@ -203,6 +204,53 @@ class SettingController extends Controller
         if ($request->has('venueTypes')) {
             $newVenueTypes = array_values(array_filter($request->venueTypes ?? [], fn($v) => is_string($v) && trim($v) !== ''));
             Setting::updateOrCreate(['key' => 'venue_types'], ['value' => json_encode($newVenueTypes)]);
+        }
+
+        if ($request->has('proposalSlots')) {
+            $oldSlotsJson = Setting::where('key', 'proposal_slots')->value('value');
+            $oldSlots = json_decode($oldSlotsJson ?? '', true);
+            if (is_array($oldSlots) && !empty($oldSlots)) {
+                $legacyFixtures = \App\Models\Fixture::whereNotNull('proposed_dates')
+                    ->whereNull('proposal_slot_limits')
+                    ->get();
+                foreach ($legacyFixtures as $lf) {
+                    $snapshot = [];
+                    foreach (($lf->proposed_dates ?? []) as $dtStr) {
+                        try {
+                            $dt = \App\Helpers\SessionTimingHelper::parseDateTime($dtStr);
+                        } catch (\Throwable $e) {
+                            continue;
+                        }
+                        $dayName = $dt->format('l');
+                        $timeKey = $dt->format('H:i');
+                        $dateKey = $dt->format('Y-m-d');
+                        $daySlots = array_values(array_filter($oldSlots, function ($s) use ($dayName) {
+                            return is_array($s) && trim((string) ($s['day'] ?? '')) === $dayName;
+                        }));
+                        if (empty($daySlots)) {
+                            continue;
+                        }
+                        $exact = null;
+                        foreach ($daySlots as $s) {
+                            if (trim((string) ($s['startTime'] ?? $s['start_time'] ?? '')) === $timeKey) {
+                                $exact = $s;
+                                break;
+                            }
+                        }
+                        $limit = $exact !== null
+                            ? max(1, (int) ($exact['slots'] ?? 1))
+                            : max(1, array_sum(array_map(fn ($s) => max(1, (int) ($s['slots'] ?? 1)), $daySlots)));
+                        $snapshot[$dateKey] = $limit;
+                    }
+                    if (!empty($snapshot)) {
+                        $lf->proposal_slot_limits = $snapshot;
+                        $lf->save();
+                    }
+                }
+            }
+
+            $normalizedSlots = $this->normalizeProposalSlots($request->input('proposalSlots'));
+            Setting::updateOrCreate(['key' => 'proposal_slots'], ['value' => json_encode($normalizedSlots)]);
         }
 
         if ($request->has('locations')) {
@@ -571,5 +619,66 @@ class SettingController extends Controller
         return PlayerPosition::whereIn('name', $positions)
             ->where('skip_league_fee', true)
             ->exists();
+    }
+
+    private function normalizeProposalSlots($rawSlots): array
+    {
+        if (!is_array($rawSlots)) {
+            return [];
+        }
+
+        $validDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+        $dayOrder = array_flip($validDays);
+        $normalized = [];
+        $seenDays = [];
+
+        foreach ($rawSlots as $slot) {
+            if (!is_array($slot)) {
+                continue;
+            }
+
+            $day = trim((string) ($slot['day'] ?? ''));
+            if (!in_array($day, $validDays, true) || isset($seenDays[$day])) {
+                continue;
+            }
+            $seenDays[$day] = true;
+
+            $startTime = trim((string) ($slot['startTime'] ?? $slot['start_time'] ?? ''));
+            if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', $startTime, $m)) {
+                continue;
+            }
+
+            $startMinutes = ((int) $m[1]) * 60 + ((int) $m[2]);
+            $endMinutes = ($startMinutes + 120) % 1440;
+            $endTime = sprintf('%02d:%02d', intdiv($endMinutes, 60), $endMinutes % 60);
+
+            $slotsCount = (int) ($slot['slots'] ?? 0);
+            if ($slotsCount < 1) {
+                $slotsCount = 1;
+            }
+
+            $id = trim((string) ($slot['id'] ?? ''));
+            if ($id === '') {
+                $id = 'ps_' . Str::random(8);
+            }
+
+            $normalized[] = [
+                'id' => $id,
+                'day' => $day,
+                'startTime' => $startTime,
+                'endTime' => $endTime,
+                'slots' => $slotsCount,
+            ];
+        }
+
+        usort($normalized, function ($a, $b) use ($dayOrder) {
+            $dayDiff = ($dayOrder[$a['day']] ?? 99) <=> ($dayOrder[$b['day']] ?? 99);
+            if ($dayDiff !== 0) {
+                return $dayDiff;
+            }
+            return strcmp($a['startTime'], $b['startTime']);
+        });
+
+        return array_values($normalized);
     }
 }

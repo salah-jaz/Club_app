@@ -48,6 +48,7 @@ type TemplateKey =
   | "training"
   | "training_accept_reminder"
   | "fixture_scheduled"
+  | "fixture_proposal"
   | "reset_password"
   | "reset_password_success";
 
@@ -265,6 +266,34 @@ Only {remaining_time} remains to accept. Please log in to the portal and accept 
       "portal_url",
     ],
   },
+  fixture_proposal: {
+    key: "fixture_proposal",
+    name: "Fixture Proposal Notification",
+    description: "Sent to opposition club / team captain with proposed fixture dates so they can choose one.",
+    category: "Activities",
+    subject: "Date Proposal: {home_team} vs {opposition_club}",
+    heading: "Fixture Date Proposal",
+    message: `Hello,
+
+We have proposed the following dates & times for the upcoming match between {home_team} and {opposition_club}.
+
+Please choose one of the proposed dates below to confirm the fixture.`,
+    autoComponentNote:
+      "The fixture summary table and clickable Proposed Date & Time buttons are automatically generated below your message.",
+    variables: [
+      "home_team",
+      "opposition_club",
+      "match_type",
+      "venue_type",
+      "grade",
+      "club_location",
+      "location",
+      "proposed_dates_html",
+      "status",
+      "app_name",
+      "portal_url",
+    ],
+  },
   reset_password: {
     key: "reset_password",
     name: "Password Reset Verification (OTP)",
@@ -477,6 +506,38 @@ export function compileTemplateHtml(
         <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold; color: #10B981;">{status}</td>
     </tr>
 </table>`;
+  } else if (key === "fixture_proposal") {
+    extraHtml = `\n<table style="width: 100%; border-collapse: collapse; margin-top: 15px;">
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98; width: 40%;">Home / Team Name:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{home_team}</td>
+    </tr>
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Opposition Club / Team Name:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{opposition_club}</td>
+    </tr>
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Match Type:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{match_type}</td>
+    </tr>
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Venue Type:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{venue_type}</td>
+    </tr>
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Grade:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{grade}</td>
+    </tr>
+    <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Club Location:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{club_location}</td>
+    </tr>
+</table>
+<div style="margin-top: 22px;">
+    <p style="font-size: 13px; color: #8A9E98; margin: 0 0 12px 0; font-weight: bold; text-transform: uppercase; letter-spacing: 0.08em;">Proposed Dates &amp; Times</p>
+    {proposed_dates_html}
+</div>
+<p style="font-size: 12px; color: #8A9E98; margin-top: 18px;">Once you select and confirm one date, your choice is locked for this fixture.</p>`;
   }
 
   return `${headingHtml}${paragraphs}${extraHtml}`;
@@ -536,6 +597,17 @@ function interpolatePreview(
     sampleVars.date = "December 1, 2026";
     sampleVars.status = "Scheduled";
     sampleVars.location = "Main Sports Hall - Court 1";
+  }
+
+  if (key === "fixture_proposal") {
+    sampleVars.grade = "Division 1";
+    sampleVars.status = "Created";
+    sampleVars.location = "Main Sports Hall - Court 1";
+    sampleVars.proposed_dates_html = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+      <tr><td style="padding: 5px 0;"><a href="#" style="display: block; text-align: center; background-color: ${primaryColor}; color: #0C0F0E; font-weight: bold; font-size: 13px; text-decoration: none; padding: 11px 16px; border-radius: 6px;">Choose: Monday · Feb 1, 2027 · 7:00 PM</a></td></tr>
+      <tr><td style="padding: 5px 0;"><a href="#" style="display: block; text-align: center; background-color: ${primaryColor}; color: #0C0F0E; font-weight: bold; font-size: 13px; text-decoration: none; padding: 11px 16px; border-radius: 6px;">Choose: Friday · Feb 5, 2027 · 7:00 PM</a></td></tr>
+      <tr><td style="padding: 5px 0;"><a href="#" style="display: block; text-align: center; background-color: ${primaryColor}; color: #0C0F0E; font-weight: bold; font-size: 13px; text-decoration: none; padding: 11px 16px; border-radius: 6px;">Choose: Monday · Feb 15, 2027 · 7:00 PM</a></td></tr>
+    </table>`;
   }
 
   if (key === "training_accept_reminder") {
@@ -1012,6 +1084,12 @@ function EmailTemplatesPage() {
                         >
                           9. Fixture Scheduled Notification
                         </SelectItem>
+                        <SelectItem
+                          value="fixture_proposal"
+                          className="text-xs cursor-pointer hover:bg-white/5"
+                        >
+                          10. Fixture Proposal Notification
+                        </SelectItem>
                         <div className="px-2 py-1 mt-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70 border-t border-white/[0.04]">
                           Security & Authentication
                         </div>
@@ -1019,13 +1097,13 @@ function EmailTemplatesPage() {
                           value="reset_password"
                           className="text-xs cursor-pointer hover:bg-white/5"
                         >
-                          10. Password Reset Verification (OTP)
+                          11. Password Reset Verification (OTP)
                         </SelectItem>
                         <SelectItem
                           value="reset_password_success"
                           className="text-xs cursor-pointer hover:bg-white/5"
                         >
-                          11. Password Reset Success
+                          12. Password Reset Success
                         </SelectItem>
                       </SelectContent>
                     </Select>
@@ -1405,6 +1483,9 @@ function EmailTemplatesPage() {
                       </SelectItem>
                       <SelectItem value="fixture_scheduled" className="text-xs">
                         Fixture Scheduled
+                      </SelectItem>
+                      <SelectItem value="fixture_proposal" className="text-xs">
+                        Fixture Proposal
                       </SelectItem>
                       <SelectItem value="reset_password" className="text-xs">
                         Reset Password OTP

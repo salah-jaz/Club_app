@@ -776,11 +776,25 @@ function MemberDetailDialog({
                 <Calendar className="size-3.5 text-[#6B7F78] shrink-0" />
                 <span>DOB: {member.dob || "Not specified"}</span>
               </div>
-              <div className="flex items-start gap-2 text-[#C4D4CF] sm:col-span-2">
-                <MapPin className="size-3.5 text-[#6B7F78] shrink-0 mt-0.5" />
-                <span className="whitespace-pre-line break-words">
-                  {member.address || "No address provided"}
-                </span>
+              <div className="flex items-center gap-2 text-[#C4D4CF] sm:col-span-2 min-w-0">
+                <MapPin className="size-3.5 text-[#6B7F78] shrink-0" />
+                {(() => {
+                  const singleLineAddress = member.address
+                    ? member.address
+                        .split(/\r?\n+/)
+                        .map((part) => part.trim().replace(/,+$/, ""))
+                        .filter(Boolean)
+                        .join(", ")
+                    : "";
+                  return (
+                    <span
+                      className="truncate"
+                      title={singleLineAddress || undefined}
+                    >
+                      {singleLineAddress || "No address provided"}
+                    </span>
+                  );
+                })()}
               </div>
             </div>
           </div>

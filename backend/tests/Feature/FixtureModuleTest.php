@@ -1483,6 +1483,124 @@ class FixtureModuleTest extends TestCase
         $this->assertEquals('Fixture notification email sent successfully.', $send3->json('message'));
         \Illuminate\Support\Facades\Mail::assertSent(\App\Mail\GenericMailable::class, 1);
     }
+
+    public function test_member_fixture_visibility_filtered_by_group_type_and_family(): void
+    {
+        $juniorGroup = LeagueGroup::create([
+            'id' => 'lg_jr_vis_' . Str::random(6),
+            'name' => 'Junior Hawks',
+            'description' => 'Junior Group',
+            'group_type' => 'Junior',
+        ]);
+
+        $adultFixture = Fixture::create([
+            'id' => 'fix_adult_' . Str::random(6),
+            'name' => 'Adult League Match',
+            'date' => '2026-12-10 19:00:00',
+            'league_group_id' => $this->group1->id,
+            'match_type' => 'League Cup',
+            'venue_type' => 'Home',
+            'opposition_club' => 'Adult Opp',
+            'team_name' => 'Adult Team',
+            'grade' => 'Division 1',
+            'status' => 'Scheduled',
+        ]);
+
+        $juniorFixture = Fixture::create([
+            'id' => 'fix_junior_' . Str::random(6),
+            'name' => 'Junior League Match',
+            'date' => '2026-12-11 10:00:00',
+            'league_group_id' => $juniorGroup->id,
+            'match_type' => 'Friendly',
+            'venue_type' => 'Home',
+            'opposition_club' => 'Junior Opp',
+            'team_name' => 'Junior Team',
+            'grade' => 'Division 2',
+            'status' => 'Scheduled',
+        ]);
+
+        // Junior-only user
+        $juniorUser = User::create([
+            'id' => 'u_jr_' . Str::random(6),
+            'first_name' => 'Junior',
+            'last_name' => 'Only',
+            'sex' => 'male',
+            'dob' => '2014-01-01',
+            'email' => 'jr_' . Str::random(6) . '@test.com',
+            'mobile' => '+1000000088',
+            'address' => 'Jr Addr',
+            'password' => bcrypt('password'),
+            'role' => 'member',
+            'status' => 'active',
+        ]);
+        $juniorMember = Member::create([
+            'id' => 'm_jr_' . Str::random(6),
+            'user_id' => $juniorUser->id,
+            'first_name' => 'Junior',
+            'last_name' => 'Only',
+            'email' => $juniorUser->email,
+            'sex' => 'male',
+            'dob' => '2014-01-01',
+            'member_type' => 'junior',
+            'membership' => true,
+            'status' => 'active',
+            'credit' => 0,
+            'grade' => 'Division 2',
+        ]);
+        $juniorGroup->members()->attach($juniorMember->id, ['position' => 'Player']);
+
+        // 1. No group -> 403
+        $this->actingAs($this->memberUserNoGroup)
+            ->getJson('/api/fixtures')
+            ->assertStatus(403);
+
+        // 2. Adult-only member -> sees only Adult fixture
+        $adultIds = collect(
+            $this->actingAs($this->memberUserWithGroup)->getJson('/api/fixtures')->assertOk()->json()
+        )->pluck('id')->all();
+        $this->assertContains($adultFixture->id, $adultIds);
+        $this->assertNotContains($juniorFixture->id, $adultIds);
+        $this->actingAs($this->memberUserWithGroup)
+            ->getJson('/api/fixtures/' . $juniorFixture->id)
+            ->assertStatus(403);
+
+        // 3. Junior-only member -> sees only Junior fixture
+        $juniorIds = collect(
+            $this->actingAs($juniorUser)->getJson('/api/fixtures')->assertOk()->json()
+        )->pluck('id')->all();
+        $this->assertContains($juniorFixture->id, $juniorIds);
+        $this->assertNotContains($adultFixture->id, $juniorIds);
+        $this->actingAs($juniorUser)
+            ->getJson('/api/fixtures/' . $adultFixture->id)
+            ->assertStatus(403);
+
+        // 4. Family: 1 adult in Adult group + juniors linked to parent with junior in Junior group -> sees BOTH
+        $child1 = Member::create([
+            'id' => 'm_c1_' . Str::random(6),
+            'user_id' => null,
+            'parent_member_id' => $this->memberWithGroup->id,
+            'first_name' => 'Child',
+            'last_name' => 'One',
+            'email' => $this->memberWithGroup->email,
+            'sex' => 'female',
+            'dob' => '2015-01-01',
+            'member_type' => 'junior',
+            'membership' => true,
+            'status' => 'active',
+            'credit' => 0,
+            'grade' => 'Division 2',
+        ]);
+        $juniorGroup->members()->attach($child1->id, ['position' => 'Player']);
+
+        $familyIds = collect(
+            $this->actingAs($this->memberUserWithGroup)->getJson('/api/fixtures')->assertOk()->json()
+        )->pluck('id')->all();
+        $this->assertContains($adultFixture->id, $familyIds);
+        $this->assertContains($juniorFixture->id, $familyIds);
+        $this->actingAs($this->memberUserWithGroup)
+            ->getJson('/api/fixtures/' . $juniorFixture->id)
+            ->assertOk();
+    }
 }
 
 

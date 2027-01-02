@@ -172,6 +172,20 @@ class MailHelper
     <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Club Location:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{club_location}</td></tr>
     <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Fixture Status:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold; color: #10B981;">{status}</td></tr>
 </table>';
+        } else if ($type === 'fixture_proposal') {
+            $extraHtml = "\n" . '<table style="width: 100%; border-collapse: collapse; margin-top: 15px;">
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98; width: 40%;">Home / Team Name:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{home_team}</td></tr>
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Opposition Club / Team Name:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{opposition_club}</td></tr>
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Match Type:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{match_type}</td></tr>
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Venue Type:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{venue_type}</td></tr>
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Grade:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{grade}</td></tr>
+    <tr><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); color: #8A9E98;">Club Location:</td><td style="padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: bold;">{club_location}</td></tr>
+</table>
+<div style="margin-top: 22px;">
+    <p style="font-size: 13px; color: #8A9E98; margin: 0 0 12px 0; font-weight: bold; text-transform: uppercase; letter-spacing: 0.08em;">Proposed Dates &amp; Times</p>
+    {proposed_dates_html}
+</div>
+<p style="font-size: 12px; color: #8A9E98; margin-top: 18px;">Once you select and confirm one date, your choice is locked for this fixture.</p>';
         }
 
         return $headingHtml . $paragraphsHtml . $extraHtml;
@@ -287,6 +301,15 @@ class MailHelper
                 'heading' => 'Match Scheduled',
                 'message' => "Your match has been confirmed. Please find the fixture details below.",
                 'variables' => ['home_team', 'opposition_club', 'match_type', 'venue_type', 'date', 'time', 'club_location', 'location', 'status', 'app_name', 'portal_url'],
+                'is_enabled' => true,
+            ],
+            'fixture_proposal' => [
+                'name' => 'Fixture Proposal Notification',
+                'description' => 'Sent to opposition club / team captain with proposed fixture dates so they can choose one.',
+                'subject' => 'Date Proposal: {home_team} vs {opposition_club}',
+                'heading' => 'Fixture Date Proposal',
+                'message' => "Hello,\n\nWe have proposed the following dates & times for the upcoming match between {home_team} and {opposition_club}.\n\nPlease choose one of the proposed dates below to confirm the fixture.",
+                'variables' => ['home_team', 'opposition_club', 'match_type', 'venue_type', 'grade', 'club_location', 'location', 'proposed_dates_html', 'status', 'app_name', 'portal_url'],
                 'is_enabled' => true,
             ],
         ];
@@ -785,9 +808,79 @@ class MailHelper
         ];
 
         $subject = self::interpolate($tpl['subject'], $vars);
-        $content = self::interpolate($tpl['body'], $vars);
+        $bodyTemplate = $tpl['body'];
+        $headingTemplate = $tpl['heading'] ?? '';
+        if (!str_contains($headingTemplate, '{status}')) {
+            $bodyTemplate = preg_replace('/(<h2[^>]*>.*?)Match\s+Scheduled(.*?<\/h2>)/is', '$1Match {status}$2', $bodyTemplate, 1) ?? $bodyTemplate;
+        }
+        $content = self::interpolate($bodyTemplate, $vars);
 
         self::sendEmail($toEmails, $subject, $content, $ccEmails);
+
+        return true;
+    }
+
+    /**
+     * Send fixture date proposal email strictly to opposition club / team captain emails.
+     *
+     * @param array<int, array{label: string, url: string}> $dateOptions
+     */
+    public static function sendFixtureProposalNotification(array $fixtureData, array $dateOptions, array $toEmails): bool
+    {
+        if (!self::isTemplateEnabled('fixture_proposal')) {
+            return false;
+        }
+
+        if (empty($toEmails) || empty($dateOptions)) {
+            return false;
+        }
+
+        $appName = Setting::where('key', 'app_name')->value('value') ?? 'ClubConnect';
+        $primaryColor = Setting::where('key', 'email_primary_color')->value('value') ?? '#10B981';
+        $tpl = self::getTemplate('fixture_proposal');
+
+        $homeTeam = $fixtureData['team_name'] ?? ($fixtureData['teamName'] ?? 'Home Team');
+        $oppClub = $fixtureData['opposition_club'] ?? ($fixtureData['oppositionClub'] ?? 'Opposition Club');
+        $matchType = $fixtureData['match_type'] ?? ($fixtureData['matchType'] ?? 'Match');
+        $venueType = $fixtureData['venue_type'] ?? ($fixtureData['venueType'] ?? 'Home');
+        $grade = $fixtureData['grade'] ?? 'N/A';
+        $clubLocation = $fixtureData['club_location'] ?? ($fixtureData['clubLocation'] ?? ($fixtureData['location'] ?? ''));
+        $status = $fixtureData['status'] ?? 'Created';
+
+        $buttonsHtml = '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">';
+        foreach ($dateOptions as $opt) {
+            $label = htmlspecialchars((string) ($opt['label'] ?? ''), ENT_QUOTES, 'UTF-8');
+            $url = htmlspecialchars((string) ($opt['url'] ?? '#'), ENT_QUOTES, 'UTF-8');
+            $buttonsHtml .= '<tr><td style="padding: 5px 0;">'
+                . '<a href="' . $url . '" style="display: block; text-align: center; background-color: ' . $primaryColor . '; color: #0C0F0E; font-weight: bold; font-size: 14px; text-decoration: none; padding: 12px 18px; border-radius: 6px;">'
+                . 'Choose: ' . $label
+                . '</a>'
+                . '</td></tr>';
+        }
+        $buttonsHtml .= '</table>';
+
+        $vars = [
+            'home_team' => $homeTeam,
+            'team_name' => $homeTeam,
+            'home_team_name' => $homeTeam,
+            'opposition_club' => $oppClub,
+            'opposition_team' => $oppClub,
+            'match_type' => $matchType,
+            'venue_type' => $venueType,
+            'grade' => $grade,
+            'club_location' => !empty($clubLocation) ? $clubLocation : 'N/A',
+            'location' => !empty($clubLocation) ? $clubLocation : 'N/A',
+            'proposed_dates_html' => $buttonsHtml,
+            'status' => $status,
+            'app_name' => $appName,
+            'portal_url' => url('/'),
+        ];
+
+        $subject = self::interpolate($tpl['subject'], $vars);
+        $content = self::interpolate($tpl['body'], $vars);
+
+        // Strictly send ONLY to opposition captain email(s) — no CC
+        self::sendEmail($toEmails, $subject, $content, []);
 
         return true;
     }

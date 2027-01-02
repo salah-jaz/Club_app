@@ -52,11 +52,13 @@ function Layout() {
   const syncCurrentUser = useStore((s) => s.syncCurrentUser);
   const syncData = useStore((s) => s.syncData);
   const appName = useStore((s) => s.appName);
+  const isExitingImpersonation = useStore((s) => s.isExitingImpersonation);
   const [loading, setLoading] = useState(true);
   const [isModuleSyncing, setIsModuleSyncing] = useState(false);
   const skipNextModuleSync = useRef(true);
 
   useEffect(() => {
+    if (useStore.getState().isExitingImpersonation) return;
     async function init() {
       if (userId) {
         let u = useStore.getState().currentUser;
@@ -74,7 +76,7 @@ function Layout() {
 
   // Soft-refresh shared data when switching modules (Members → Schedules, etc.)
   useEffect(() => {
-    if (loading || !userId) return;
+    if (loading || !userId || useStore.getState().isExitingImpersonation) return;
     if (skipNextModuleSync.current) {
       skipNextModuleSync.current = false;
       return;
@@ -247,7 +249,33 @@ function Layout() {
   const isPageLoading = isNavigating || isModuleSyncing;
 
   return (
-    <SidebarProvider>
+    <>
+      {isExitingImpersonation && (
+        <div
+          className="fixed inset-0 z-[100] bg-background flex flex-col items-center justify-center gap-6"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="relative flex items-center justify-center">
+            <div
+              className="pulse-ring absolute rounded-full border-2 border-primary/30"
+              style={{ width: 72, height: 72 }}
+            />
+            <div
+              className="pulse-ring absolute rounded-full border border-primary/15"
+              style={{ width: 96, height: 96, animationDelay: "0.5s" }}
+            />
+            <div className="animate-spin size-8 rounded-full border-2 border-primary border-t-transparent" />
+          </div>
+          <div className="flex flex-col items-center gap-1">
+            <div className="text-foreground font-medium text-sm">{appName}</div>
+            <div className="text-muted-foreground font-light text-xs tracking-widest uppercase">
+              Returning to Admin account...
+            </div>
+          </div>
+        </div>
+      )}
+      <SidebarProvider>
       <div className="min-h-dvh min-h-screen flex w-full bg-background text-foreground">
         <AppSidebar />
         <SidebarInset className="bg-background relative overflow-hidden flex-1">
@@ -327,5 +355,6 @@ function Layout() {
         <MobileBottomNav />
       </div>
     </SidebarProvider>
+    </>
   );
 }

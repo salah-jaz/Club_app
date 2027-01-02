@@ -20,12 +20,49 @@ import { Trash2, Plus, HelpCircle, Pencil, Check, X, ChevronUp, ChevronDown } fr
 import { Switch } from "@/components/ui/switch";
 import { ConfirmDeleteDialog, type ConfirmDeleteRequest } from "@/components/ConfirmDeleteDialog";
 import { TIMEZONE_OPTIONS, resolveTimezone } from "@/lib/timezones";
-import type { PlayerPositionItem, HolidayItem } from "@/lib/types";
+import type { PlayerPositionItem, HolidayItem, ProposalSlotItem, ProposalDayOfWeek } from "@/lib/types";
 import { PoliciesSection } from "@/components/PoliciesSection";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   component: SettingsPage,
 });
+
+const PROPOSAL_DAYS: ProposalDayOfWeek[] = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+
+function computeEndTimePlusTwoHours(startTime: string): string {
+  const m = startTime.match(/^(\d{2}):(\d{2})$/);
+  if (!m) return "";
+  const startMinutes = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  const endMinutes = (startMinutes + 120) % 1440;
+  return `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
+}
+
+function formatTime12Hour(time24: string): string {
+  const m = time24.match(/^(\d{2}):(\d{2})$/);
+  if (!m) return time24;
+  const h24 = parseInt(m[1], 10);
+  const min = m[2];
+  const period = h24 >= 12 ? "PM" : "AM";
+  let h12 = h24 % 12;
+  if (h12 === 0) h12 = 12;
+  return `${h12}:${min} ${period}`;
+}
+
+function sortProposalSlots(items: ProposalSlotItem[]): ProposalSlotItem[] {
+  return [...items].sort((a, b) => {
+    const dayDiff = PROPOSAL_DAYS.indexOf(a.day) - PROPOSAL_DAYS.indexOf(b.day);
+    if (dayDiff !== 0) return dayDiff;
+    return a.startTime.localeCompare(b.startTime);
+  });
+}
 
 type EditableListKey = "locations" | "coaches" | "adultGrades" | "juniorGrades" | "playerPositions" | "matchTypes" | "venueTypes";
 
@@ -167,6 +204,11 @@ function SettingsPage() {
   const [venueTypes, setVenueTypes] = useState<string[]>(store.venueTypes);
   const [newMatchType, setNewMatchType] = useState("");
   const [newVenueType, setNewVenueType] = useState("");
+  const [proposalSlots, setProposalSlots] = useState<ProposalSlotItem[]>(store.proposalSlots || []);
+  const [newSlotDay, setNewSlotDay] = useState<ProposalDayOfWeek>("Monday");
+  const [newSlotTime, setNewSlotTime] = useState("19:00");
+  const [newSlotCount, setNewSlotCount] = useState("1");
+  const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [deleteRequest, setDeleteRequest] = useState<ConfirmDeleteRequest | null>(null);
 
   useEffect(() => {
@@ -180,6 +222,10 @@ function SettingsPage() {
   useEffect(() => {
     setVenueTypes(store.venueTypes);
   }, [store.venueTypes]);
+
+  useEffect(() => {
+    setProposalSlots(store.proposalSlots || []);
+  }, [store.proposalSlots]);
 
   useEffect(() => {
     setSkipCreditConsumption(store.skipCreditConsumption);
@@ -761,6 +807,100 @@ function SettingsPage() {
     });
   };
 
+  const handleAddProposalSlot = () => {
+    if (!/^\d{2}:\d{2}$/.test(newSlotTime)) {
+      toast.error("Please choose a valid start time.");
+      return;
+    }
+    const count = parseInt(newSlotCount, 10);
+    if (!Number.isFinite(count) || count < 1) {
+      toast.error("Slots must be at least 1.");
+      return;
+    }
+    if (proposalSlots.some((s) => s.day === newSlotDay)) {
+      toast.error(
+        `${newSlotDay} is already added. Only one time slot is allowed per day — please edit or delete the existing entry.`,
+      );
+      return;
+    }
+    const endTime = computeEndTimePlusTwoHours(newSlotTime);
+    const nextItem: ProposalSlotItem = {
+      id: `ps_${Math.random().toString(36).slice(2, 10)}`,
+      day: newSlotDay,
+      startTime: newSlotTime,
+      endTime,
+      slots: count,
+    };
+    const updated = sortProposalSlots([...proposalSlots, nextItem]);
+    setProposalSlots(updated);
+    const nextAvailableDay = PROPOSAL_DAYS.find(
+      (d) => !updated.some((s) => s.day === d),
+    );
+    if (nextAvailableDay) {
+      setNewSlotDay(nextAvailableDay);
+    }
+    setNewSlotCount("1");
+    saveUpdatedList({ proposalSlots: updated }, "Proposal slot added");
+  };
+
+  const handleEditProposalSlot = (slot: ProposalSlotItem) => {
+    setEditingSlotId(slot.id);
+    setNewSlotDay(slot.day);
+    setNewSlotTime(slot.startTime);
+    setNewSlotCount(String(slot.slots));
+  };
+
+  const handleUpdateProposalSlot = () => {
+    if (!editingSlotId) return;
+    if (!/^\d{2}:\d{2}$/.test(newSlotTime)) {
+      toast.error("Please choose a valid start time.");
+      return;
+    }
+    const count = parseInt(newSlotCount, 10);
+    if (!Number.isFinite(count) || count < 1) {
+      toast.error("Slots must be at least 1.");
+      return;
+    }
+    if (
+      proposalSlots.some(
+        (s) => s.id !== editingSlotId && s.day === newSlotDay,
+      )
+    ) {
+      toast.error(
+        `${newSlotDay} already has a time slot. Only one time slot is allowed per day.`,
+      );
+      return;
+    }
+    const endTime = computeEndTimePlusTwoHours(newSlotTime);
+    const updated = sortProposalSlots(
+      proposalSlots.map((s) =>
+        s.id === editingSlotId
+          ? { ...s, day: newSlotDay, startTime: newSlotTime, endTime, slots: count }
+          : s,
+      ),
+    );
+    setProposalSlots(updated);
+    setEditingSlotId(null);
+    setNewSlotCount("1");
+    saveUpdatedList({ proposalSlots: updated }, "Proposal slot updated");
+  };
+
+  const handleCancelEditProposalSlot = () => {
+    setEditingSlotId(null);
+    setNewSlotDay("Monday");
+    setNewSlotTime("19:00");
+    setNewSlotCount("1");
+  };
+
+  const handleDeleteProposalSlot = (slot: ProposalSlotItem) => {
+    const updated = proposalSlots.filter((s) => s.id !== slot.id);
+    setProposalSlots(updated);
+    if (editingSlotId === slot.id) {
+      handleCancelEditProposalSlot();
+    }
+    saveUpdatedList({ proposalSlots: updated }, "Proposal slot removed");
+  };
+
   const handleDeleteLocation = (loc: string) => {
     const scheduleCount = store.schedules.filter((sch) => sch.location === loc).length;
     const trainingCount = store.trainings.filter((t) => t.location === loc).length;
@@ -1000,6 +1140,7 @@ function SettingsPage() {
       playerPositionItems?: PlayerPositionItem[];
       matchTypes?: string[];
       venueTypes?: string[];
+      proposalSlots?: ProposalSlotItem[];
     },
     successMsg: string,
   ) => {
@@ -1013,6 +1154,7 @@ function SettingsPage() {
       setCoaches(store.coaches);
       setMatchTypes(store.matchTypes);
       setVenueTypes(store.venueTypes);
+      setProposalSlots(store.proposalSlots || []);
       setAdultGrades(store.adultGrades);
       setJuniorGrades(store.juniorGrades);
       setHolidayItems(store.holidayItems);
@@ -2048,6 +2190,165 @@ function SettingsPage() {
                         onCancel={cancelEditing}
                         onDelete={() => handleDeleteVenueType(v)}
                       />
+                    ))
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Proposal Day & Time Slots Manager */}
+            <Card className="bg-[#131916] border-[rgba(255,255,255,0.06)] signature-card-top flex flex-col md:col-span-2 min-w-0 w-full max-w-full overflow-hidden">
+              <CardHeader className="p-4 sm:p-6 pb-3 sm:pb-3 border-b border-white/[0.03] min-w-0">
+                <CardTitle className="text-[12px] font-medium tracking-[0.12em] text-[#34D399] uppercase">
+                  Proposal Day &amp; Time Slots
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 sm:p-6 pt-4 sm:pt-4 flex-1 min-w-0 w-full space-y-4">
+                <p className="text-[11px] text-[#8FA89F] leading-relaxed">
+                  Choose allowed days, start time (each slot is automatically 2 hours, e.g. 7:00 PM
+                  – 9:00 PM), and number of slots. Only one time slot is allowed per day, and only
+                  dates falling on configured days can be selected in the Proposal Date &amp; Time
+                  field.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end min-w-0 w-full">
+                  <div className="space-y-1 min-w-0 w-full">
+                    <Label className="text-[9px] font-medium text-[#8A8A98] uppercase">Day</Label>
+                    <Select
+                      value={newSlotDay}
+                      onValueChange={(v) => setNewSlotDay(v as ProposalDayOfWeek)}
+                    >
+                      <SelectTrigger className="bg-[#1A2120] border-[rgba(255,255,255,0.06)] text-[#F1F0EE] h-9 rounded-lg cursor-pointer text-xs w-full">
+                        <SelectValue placeholder="Select Day" />
+                      </SelectTrigger>
+                      <SelectContent className="bg-[#1A2120] border-[rgba(255,255,255,0.10)] text-[#F1F0EE]">
+                        {PROPOSAL_DAYS.map((day) => {
+                          const isTaken = proposalSlots.some(
+                            (s) => s.day === day && s.id !== editingSlotId,
+                          );
+                          return (
+                            <SelectItem
+                              key={day}
+                              value={day}
+                              disabled={isTaken}
+                              className="cursor-pointer hover:bg-white/5 text-xs disabled:opacity-40"
+                            >
+                              {isTaken ? `${day} (Added)` : day}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1 min-w-0 w-full">
+                    <Label className="text-[9px] font-medium text-[#8A8A98] uppercase">
+                      Start Time (2 hrs)
+                    </Label>
+                    <Input
+                      type="time"
+                      value={newSlotTime}
+                      onChange={(e) => setNewSlotTime(e.target.value)}
+                      className="bg-[#1A2120] border-[rgba(255,255,255,0.06)] focus:border-[#10B981] text-[#F1F0EE] rounded-lg h-9 text-xs font-mono w-full"
+                    />
+                  </div>
+
+                  <div className="space-y-1 min-w-0 w-full">
+                    <Label className="text-[9px] font-medium text-[#8A8A98] uppercase">Slots</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={newSlotCount}
+                      onChange={(e) => setNewSlotCount(e.target.value)}
+                      placeholder="e.g. 2"
+                      className="bg-[#1A2120] border-[rgba(255,255,255,0.06)] focus:border-[#10B981] text-[#F1F0EE] rounded-lg h-9 text-xs font-mono w-full"
+                    />
+                  </div>
+
+                  <div className="flex gap-2 min-w-0 w-full">
+                    {editingSlotId ? (
+                      <>
+                        <Button
+                          type="button"
+                          onClick={handleUpdateProposalSlot}
+                          className="flex-1 h-9 bg-[#10B981] hover:bg-[#059669] text-white rounded-lg cursor-pointer font-semibold text-xs shrink-0"
+                        >
+                          <Check className="size-3.5 mr-1 inline" /> Update
+                        </Button>
+                        <Button
+                          type="button"
+                          onClick={handleCancelEditProposalSlot}
+                          className="flex-1 h-9 bg-[#1A2120] hover:bg-[#263230] text-[#8A8A98] hover:text-[#F1F0EE] border border-white/[0.06] rounded-lg cursor-pointer font-semibold text-xs shrink-0"
+                        >
+                          <X className="size-3.5 mr-1 inline" /> Cancel
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        type="button"
+                        onClick={handleAddProposalSlot}
+                        className="h-9 bg-[#10B981] hover:bg-[#059669] text-white rounded-lg cursor-pointer font-semibold text-xs shrink-0 w-full"
+                      >
+                        <Plus className="size-4 mr-1.5 inline" /> Add Slot
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/^\d{2}:\d{2}$/.test(newSlotTime) && (
+                  <p className="text-[11px] text-[#34D399]/90 font-medium -mt-1">
+                    Time window: {formatTime12Hour(newSlotTime)} –{" "}
+                    {formatTime12Hour(computeEndTimePlusTwoHours(newSlotTime))} (2 hrs)
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 overflow-y-auto max-h-[300px] pr-1 min-w-0 w-full">
+                  {proposalSlots.length === 0 ? (
+                    <div className="text-center py-8 text-xs text-muted-foreground/60 col-span-full">
+                      No proposal day &amp; time slots configured. All days are currently allowed in
+                      Proposal Date &amp; Time.
+                    </div>
+                  ) : (
+                    proposalSlots.map((slot) => (
+                      <div
+                        key={slot.id}
+                        className={`flex justify-between items-center px-3 py-2.5 bg-[#1A2120]/40 border rounded-lg text-xs transition-colors min-w-0 ${
+                          editingSlotId === slot.id
+                            ? "border-[#10B981]/40 bg-[#10B981]/5"
+                            : "border-white/[0.02]"
+                        }`}
+                      >
+                        <div className="flex flex-col min-w-0 pr-2 flex-1 gap-0.5">
+                          <span className="text-[#F1F0EE] font-semibold truncate">{slot.day}</span>
+                          <span className="text-[#34D399] font-mono text-[11px] truncate">
+                            {formatTime12Hour(slot.startTime)} –{" "}
+                            {formatTime12Hour(slot.endTime || computeEndTimePlusTwoHours(slot.startTime))}{" "}
+                            <span className="text-[#8A8A98]">(2 hrs)</span>
+                          </span>
+                          <span className="text-[#8A8A98] text-[11px] truncate">
+                            {slot.slots} {slot.slots === 1 ? "slot" : "slots"}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleEditProposalSlot(slot)}
+                            className="text-[#8A8A98] hover:text-[#10B981] transition-colors p-1 cursor-pointer"
+                            title="Edit proposal slot"
+                          >
+                            <Pencil className="size-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProposalSlot(slot)}
+                            className="text-[#EF4444] hover:text-[#DC2626] transition-colors p-1 cursor-pointer"
+                            title="Delete proposal slot"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </div>
                     ))
                   )}
                 </div>
