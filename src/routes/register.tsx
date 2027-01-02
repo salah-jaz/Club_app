@@ -218,7 +218,7 @@ function RegisterPage() {
               htmlFor="register-junior"
               className="text-sm leading-snug text-[#C4D4CF] cursor-pointer select-none"
             >
-              Register a kid{" "}
+              Register a Kid{" "}
               <span className="text-xs text-[#8A8A98]">(Optional)</span>
             </label>
           </div>

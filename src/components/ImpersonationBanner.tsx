@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCurrentUser, useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
@@ -11,8 +10,8 @@ export function ImpersonationBanner() {
   const impersonationAdmin = useStore((s) => s.impersonationAdmin);
   const currentUser = useCurrentUser();
   const exitLoginAs = useStore((s) => s.exitLoginAs);
+  const isExiting = useStore((s) => s.isExitingImpersonation);
   const navigate = useNavigate();
-  const [isExiting, setIsExiting] = useState(false);
 
   if (!isImpersonating || !currentUser) {
     return null;
@@ -25,19 +24,18 @@ export function ImpersonationBanner() {
 
   const handleExit = async () => {
     if (isExiting) return;
-    setIsExiting(true);
     try {
-      const { returnPath } = await exitLoginAs();
+      await exitLoginAs(async (returnPath) => {
+        try {
+          await navigate({ href: returnPath, replace: true } as never);
+        } catch {
+          await navigate({ to: "/members", replace: true });
+        }
+      });
       toast.success("Returned to Admin account");
-      try {
-        await navigate({ href: returnPath, replace: true } as never);
-      } catch {
-        await navigate({ to: "/members", replace: true });
-      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to exit impersonation mode.";
       toast.error(message);
-      setIsExiting(false);
     }
   };
 

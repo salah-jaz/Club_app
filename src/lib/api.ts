@@ -23,6 +23,12 @@ const getBaseUrl = (): string => {
 
 const BASE_URL = getBaseUrl();
 
+let suppress401Redirect = false;
+
+export function setSuppress401Redirect(value: boolean) {
+  suppress401Redirect = value;
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = typeof window !== "undefined" ? localStorage.getItem("clubapp_token") : null;
 
@@ -44,16 +50,20 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 
   if (response.status === 401) {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("clubapp_token");
-      localStorage.removeItem("clubapp_user_id");
-      localStorage.removeItem("clubapp_active_role");
-      localStorage.removeItem("clubapp_original_admin_token");
-      localStorage.removeItem("clubapp_original_admin_user_id");
-      localStorage.removeItem("clubapp_original_admin_role");
-      localStorage.removeItem("clubapp_original_admin_path");
-      localStorage.removeItem("clubapp_is_impersonating");
-      // Redirect to login if token is invalid
-      window.location.href = "/login";
+      const currentToken = localStorage.getItem("clubapp_token");
+      const isStaleToken = token !== currentToken;
+      if (!suppress401Redirect && endpoint !== "/exit-login-as" && !isStaleToken) {
+        localStorage.removeItem("clubapp_token");
+        localStorage.removeItem("clubapp_user_id");
+        localStorage.removeItem("clubapp_active_role");
+        localStorage.removeItem("clubapp_original_admin_token");
+        localStorage.removeItem("clubapp_original_admin_user_id");
+        localStorage.removeItem("clubapp_original_admin_role");
+        localStorage.removeItem("clubapp_original_admin_path");
+        localStorage.removeItem("clubapp_is_impersonating");
+        // Redirect to login if token is invalid
+        window.location.href = "/login";
+      }
     }
     throw new Error("Unauthorized");
   }

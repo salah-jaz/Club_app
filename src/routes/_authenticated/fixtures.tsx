@@ -12,22 +12,25 @@ import {
   Plus,
   Swords,
   Calendar,
+  CalendarPlus,
   Eye,
   Pencil,
   Trash2,
   LayoutGrid,
   List,
-  Users,
   Shield,
   Clock,
   CheckCircle2,
   Timer,
-  Building,
   Trophy,
   XCircle,
   MapPin,
+  Loader2,
+  Send,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { useMemo, useState } from "react";
 import { useResponsiveViewMode } from "@/hooks/use-responsive-view-mode";
@@ -44,6 +47,14 @@ function normalizeStatus(s?: string): string {
   if (s === "In Progress" || s.toLowerCase() === "in progress" || s.toLowerCase() === "in_progress") return "Scheduled";
   if (s === "Closed" || s.toLowerCase() === "closed") return "Completed";
   return s;
+}
+
+type ProposalState = "accepted" | "pending" | "not-sent";
+
+function getProposalState(fixture: Fixture): ProposalState {
+  if (fixture.proposalLocked || fixture.proposal_locked) return "accepted";
+  if (fixture.proposalSent || fixture.proposal_sent) return "pending";
+  return "not-sent";
 }
 import {
   ReportDialog,
@@ -105,8 +116,9 @@ function endOfWeek(d: Date) {
 
 function matchesDateFilter(dateStr: string, filter: string) {
   if (filter === "all") return true;
+  if (!dateStr) return false;
   const localStr = formatToDateTimeLocal(dateStr);
-  if (!localStr) return true;
+  if (!localStr) return false;
   const date = new Date(localStr);
   const nowLocalStr = formatToDateTimeLocal(new Date().toISOString());
   const now = new Date(nowLocalStr);
@@ -181,13 +193,20 @@ function FixturesList() {
   const user = useCurrentUser()!;
   const activeRole = useStore((st) => st.activeRole) || user?.role;
   const isAdmin = activeRole === "admin";
-  const canDeleteFixture = isAdmin && useCan("fixtures.delete");
+  // Temporarily hide bulk select + delete UI for production (set true for testing)
+  const SHOW_FIXTURE_BULK_DELETE_UI = false;
+  const hasDeleteFixturePerm = useCan("fixtures.delete");
+  const canDeleteFixture = SHOW_FIXTURE_BULK_DELETE_UI && isAdmin && hasDeleteFixturePerm;
+  const hasScheduleCreatePerm = useCan("schedules.create");
+  const canCreatePlaySchedule = isAdmin && hasScheduleCreatePerm;
 
   const { viewMode, setViewMode, isMobile } = useResponsiveViewMode(
     "clubapp-view-mode-fixtures",
     "list",
   );
   const [deleteRequest, setDeleteRequest] = useState<ConfirmDeleteRequest | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [creatingScheduleId, setCreatingScheduleId] = useState<string | null>(null);
   const report = useReportDialog();
 
   const memberGroupIds = useMemo(
@@ -195,10 +214,34 @@ function FixturesList() {
     [s.leagueGroups],
   );
 
-  // All fixtures are accessible to users who have access to the Fixtures module
+  const memberGroupTypes = useMemo(() => {
+    const types = new Set<string>();
+    s.leagueGroups.forEach((g) => {
+      if (g.groupType) types.add(String(g.groupType).toLowerCase().trim());
+    });
+    return types;
+  }, [s.leagueGroups]);
+
+  // Members see fixtures matching the group types (Adult / Junior / both for families) of their groups
   const accessibleFixtures = useMemo(() => {
-    return s.fixtures;
-  }, [s.fixtures]);
+    if (isAdmin) return s.fixtures;
+    if (memberGroupTypes.size === 0) return [];
+    return s.fixtures.filter((f) => {
+      const grp = s.leagueGroups.find((g) => g.id === f.leagueGroupId);
+      const groupType = String(f.leagueGroupType || grp?.groupType || "")
+        .toLowerCase()
+        .trim();
+      return groupType ? memberGroupTypes.has(groupType) : false;
+    });
+  }, [isAdmin, s.fixtures, s.leagueGroups, memberGroupTypes]);
+
+  const hasPlaySchedule = (fixture: Fixture) =>
+    Boolean(
+      fixture.playScheduleId ||
+        fixture.play_schedule_id ||
+        fixture.hasPlaySchedule ||
+        fixture.has_play_schedule,
+    );
 
   const canEditFixture = (fixture: Fixture) => {
     if (isAdmin) return true;
@@ -210,6 +253,7 @@ function FixturesList() {
     useSearchFilters(
       {
         status: "all",
+        proposal: "all",
         group: "all",
         matchType: "all",
         venueType: "all",
@@ -273,6 +317,14 @@ function FixturesList() {
       }
 
       if (filters.status !== "all" && normalizeStatus(f.status) !== filters.status) return false;
+      if (filters.proposal !== "all") {
+        const pState = getProposalState(f);
+        if (filters.proposal === "sent") {
+          if (pState !== "pending" && pState !== "accepted") return false;
+        } else if (pState !== filters.proposal) {
+          return false;
+        }
+      }
       if (filters.group !== "all" && f.leagueGroupId !== filters.group) return false;
       if (filters.matchType !== "all" && f.matchType !== filters.matchType) return false;
       if (filters.venueType !== "all" && f.venueType !== filters.venueType) return false;
@@ -283,8 +335,14 @@ function FixturesList() {
 
     list = [...list].sort((a, b) => {
       switch (sortBy) {
-        case "date-desc":
-          return formatToDateTimeLocal(b.date).localeCompare(formatToDateTimeLocal(a.date));
+        case "date-desc": {
+          const da = formatToDateTimeLocal(a.date);
+          const db = formatToDateTimeLocal(b.date);
+          if (!da && !db) return 0;
+          if (!da) return 1;
+          if (!db) return -1;
+          return db.localeCompare(da);
+        }
         case "name-asc":
           return a.name.localeCompare(b.name);
         case "name-desc":
@@ -292,8 +350,14 @@ function FixturesList() {
         case "status-asc":
           return normalizeStatus(a.status).localeCompare(normalizeStatus(b.status));
         case "date-asc":
-        default:
-          return formatToDateTimeLocal(a.date).localeCompare(formatToDateTimeLocal(b.date));
+        default: {
+          const da = formatToDateTimeLocal(a.date);
+          const db = formatToDateTimeLocal(b.date);
+          if (!da && !db) return 0;
+          if (!da) return 1;
+          if (!db) return -1;
+          return da.localeCompare(db);
+        }
       }
     });
 
@@ -307,6 +371,36 @@ function FixturesList() {
   const confirmedCount = accessibleFixtures.filter((f) => normalizeStatus(f.status) === "Confirmed").length;
   const completedCount = accessibleFixtures.filter((f) => normalizeStatus(f.status) === "Completed").length;
 
+  const accessibleIdSet = useMemo(
+    () => new Set(accessibleFixtures.map((f) => f.id)),
+    [accessibleFixtures],
+  );
+  const validSelectedIds = useMemo(
+    () => selectedIds.filter((id) => accessibleIdSet.has(id)),
+    [selectedIds, accessibleIdSet],
+  );
+  const selectedSet = useMemo(() => new Set(validSelectedIds), [validSelectedIds]);
+  const allVisibleSelected =
+    processed.length > 0 && processed.every((f) => selectedSet.has(f.id));
+  const someVisibleSelected = processed.some((f) => selectedSet.has(f.id));
+
+  const toggleSelect = (id: string, checked: boolean) => {
+    setSelectedIds((prev) =>
+      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id),
+    );
+  };
+
+  const toggleSelectAllVisible = (checked: boolean) => {
+    const visibleIds = processed.map((f) => f.id);
+    setSelectedIds((prev) => {
+      if (checked) {
+        return [...new Set([...prev, ...visibleIds])];
+      }
+      const drop = new Set(visibleIds);
+      return prev.filter((id) => !drop.has(id));
+    });
+  };
+
   const requestDeleteFixture = (fixture: Fixture) => {
     if (!isAdmin) {
       toast.error("Members are not permitted to delete fixtures.");
@@ -319,6 +413,7 @@ function FixturesList() {
       onConfirm: async () => {
         try {
           await s.deleteFixture(fixture.id);
+          setSelectedIds((prev) => prev.filter((id) => id !== fixture.id));
           toast.success("Fixture deleted successfully");
         } catch (error: unknown) {
           toast.error(error instanceof Error ? error.message : "Failed to delete fixture.");
@@ -326,6 +421,77 @@ function FixturesList() {
         }
       },
     });
+  };
+
+  const requestBulkDeleteFixtures = () => {
+    if (!canDeleteFixture) {
+      toast.error("You are not permitted to delete fixtures.");
+      return;
+    }
+    if (validSelectedIds.length === 0) {
+      toast.error("Select at least one fixture to delete.");
+      return;
+    }
+    const countToDelete = validSelectedIds.length;
+    setDeleteRequest({
+      title: "Delete selected fixtures",
+      entityName: `${countToDelete} selected fixture${countToDelete === 1 ? "" : "s"}`,
+      warning: "All selected fixture records will be permanently deleted.",
+      confirmLabel: `Delete ${countToDelete}`,
+      onConfirm: async () => {
+        try {
+          const deletedCount = await s.bulkDeleteFixtures(validSelectedIds);
+          setSelectedIds([]);
+          toast.success(
+            `Deleted ${deletedCount} fixture${deletedCount === 1 ? "" : "s"} successfully`,
+          );
+        } catch (error: unknown) {
+          toast.error(error instanceof Error ? error.message : "Failed to delete fixtures.");
+          throw error;
+        }
+      },
+    });
+  };
+
+  const handleCreatePlaySchedule = async (fixture: Fixture) => {
+    if (!canCreatePlaySchedule || creatingScheduleId !== null || hasPlaySchedule(fixture)) return;
+    setCreatingScheduleId(fixture.id);
+    try {
+      const res = await api.post<{
+        message?: string;
+        name?: string;
+        id?: string;
+        playScheduleId?: string;
+      }>(`/fixtures/${fixture.id}/create-play-schedule`);
+      const createdId = res?.playScheduleId || res?.id || null;
+      if (createdId) {
+        useStore.setState((state) => ({
+          fixtures: state.fixtures.map((item) =>
+            item.id === fixture.id
+              ? {
+                  ...item,
+                  playScheduleId: createdId,
+                  play_schedule_id: createdId,
+                  hasPlaySchedule: true,
+                  has_play_schedule: true,
+                }
+              : item,
+          ),
+        }));
+      }
+      await s.syncData();
+      toast.success(
+        res?.message || `Play schedule "${res?.name || fixture.name}" created successfully.`,
+      );
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to create play schedule.";
+      if (msg.toLowerCase().includes("already been created")) {
+        await s.syncData();
+      }
+      toast.error(msg);
+    } finally {
+      setCreatingScheduleId(null);
+    }
   };
 
   const reportPreviewCount = useMemo(
@@ -372,6 +538,15 @@ function FixturesList() {
         description="Organise matches, track opposition clubs, and monitor match statuses."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              asChild
+              variant="outline"
+              className="btn-premium-outline h-[38px] px-4 hover:cursor-pointer"
+            >
+              <Link to="/fixtures/teams">
+                <Shield className="size-4" /> Team
+              </Link>
+            </Button>
             <ReportTriggerButton onClick={openFixturesReport} />
             <Button asChild className="btn-premium-solid h-[38px] px-4 hover:cursor-pointer">
               <Link to="/fixtures/new">
@@ -438,9 +613,21 @@ function FixturesList() {
             options: [
               { value: "all", label: "All statuses" },
               { value: "Created", label: "Created" },
+              { value: "Accepted", label: "Accepted" },
               { value: "Scheduled", label: "Scheduled" },
               { value: "Confirmed", label: "Confirmed" },
               { value: "Completed", label: "Completed" },
+            ],
+          },
+          {
+            key: "proposal",
+            label: "Proposal",
+            options: [
+              { value: "all", label: "All proposals" },
+              { value: "sent", label: "Sent (All)" },
+              { value: "pending", label: "Awaiting reply" },
+              { value: "accepted", label: "Accepted / replied" },
+              { value: "not-sent", label: "Not sent" },
             ],
           },
           {
@@ -479,11 +666,49 @@ function FixturesList() {
         onSortChange={setSortBy}
       />
 
-      <div className="flex items-center justify-between gap-2 text-sm text-[#8FA89F] -mt-2">
-        <div>
-          Showing <span className="text-[#EEF2F0] font-semibold">{processed.length}</span>
-          {processed.length !== accessibleFixtures.length && (
-            <> of {accessibleFixtures.length} fixtures</>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#8FA89F] -mt-2">
+        <div className="flex flex-wrap items-center gap-3">
+          {canDeleteFixture && processed.length > 0 && (
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#EEF2F0]">
+              <Checkbox
+                checked={
+                  allVisibleSelected ? true : someVisibleSelected ? "indeterminate" : false
+                }
+                onCheckedChange={(checked) => toggleSelectAllVisible(checked === true)}
+                aria-label="Select all visible fixtures"
+              />
+              <span>Select all ({processed.length})</span>
+            </label>
+          )}
+          <div>
+            Showing <span className="text-[#EEF2F0] font-semibold">{processed.length}</span>
+            {processed.length !== accessibleFixtures.length && (
+              <> of {accessibleFixtures.length} fixtures</>
+            )}
+          </div>
+          {canDeleteFixture && validSelectedIds.length > 0 && (
+            <div className="inline-flex items-center gap-2">
+              <span className="text-xs text-[#FBBF24] font-semibold">
+                {validSelectedIds.length} selected
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-[#8FA89F] hover:text-white hover:bg-white/5"
+                onClick={() => setSelectedIds([])}
+              >
+                Clear
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                className="h-7 px-2.5 text-xs gap-1.5"
+                onClick={requestBulkDeleteFixtures}
+              >
+                <Trash2 className="size-3.5" />
+                Delete selected ({validSelectedIds.length})
+              </Button>
+            </div>
           )}
         </div>
         {!isMobile && (
@@ -538,18 +763,57 @@ function FixturesList() {
             return (
               <Card
                 key={fixture.id}
-                className="bg-[#131916] border-[rgba(255,255,255,0.06)] hover:border-[rgba(255,255,255,0.14)] transition-all flex flex-col justify-between"
+                className={cn(
+                  "bg-[#131916] border-[rgba(255,255,255,0.06)] hover:border-[rgba(255,255,255,0.14)] transition-all flex flex-col justify-between",
+                  canDeleteFixture && selectedSet.has(fixture.id) && "border-[#EF4444]/50",
+                )}
               >
                 <CardContent className="p-5 space-y-4">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {canDeleteFixture && (
+                        <Checkbox
+                          checked={selectedSet.has(fixture.id)}
+                          onCheckedChange={(checked) => toggleSelect(fixture.id, checked === true)}
+                          aria-label={`Select fixture ${fixture.name}`}
+                          className="mt-1 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
                       <h3 className="font-semibold text-[15px] text-[#F1F0EE] truncate">
                         {fixture.name}
                       </h3>
                       <p className="text-[12px] text-[#8FA89F] mt-0.5 flex items-center gap-1.5">
                         <Calendar className="size-3.5 shrink-0 text-[#10B981]" />
-                        {fmtDateTime(fixture.date)}
+                        {fixture.date
+                          ? fmtDateTime(fixture.date)
+                          : (fixture.proposedDates?.length || fixture.proposed_dates?.length || 0) > 0
+                            ? `Pending reply (${fixture.proposedDates?.length || fixture.proposed_dates?.length} proposed)`
+                            : "Date pending"}
                       </p>
+                      {(() => {
+                        const pState = getProposalState(fixture);
+                        if (pState === "accepted") {
+                          return (
+                            <span className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/30">
+                              <CheckCircle2 className="size-3" /> Proposal Replied
+                            </span>
+                          );
+                        }
+                        if (pState === "pending") {
+                          return (
+                            <span className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+                              <Send className="size-3" /> Proposal Sent · Pending
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/5 text-[#8FA89F] border border-[rgba(255,255,255,0.1)]">
+                            Proposal Not Sent
+                          </span>
+                        );
+                      })()}
+                      </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                       {fixture.result === "Win" && (
@@ -613,6 +877,31 @@ function FixturesList() {
                       Grade: {fixture.grade}
                     </span>
                     <div className="flex items-center gap-1">
+                      {canCreatePlaySchedule && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 text-[#10B981] hover:text-[#10B981] hover:bg-[#10B981]/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                          onClick={() => handleCreatePlaySchedule(fixture)}
+                          disabled={creatingScheduleId === fixture.id || hasPlaySchedule(fixture)}
+                          title={
+                            hasPlaySchedule(fixture)
+                              ? "PlaySchedule already created"
+                              : "Create PlaySchedule"
+                          }
+                          aria-label={
+                            hasPlaySchedule(fixture)
+                              ? "PlaySchedule already created"
+                              : "Create PlaySchedule"
+                          }
+                        >
+                          {creatingScheduleId === fixture.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <CalendarPlus className="size-3.5" />
+                          )}
+                        </Button>
+                      )}
                       <Button
                         asChild
                         variant="ghost"
@@ -654,93 +943,353 @@ function FixturesList() {
           })}
         </div>
       ) : (
-        <div className="space-y-2">
-          {processed.map((fixture) => {
-            const group = s.leagueGroups.find((g) => g.id === fixture.leagueGroupId);
-            const groupName = group?.name || fixture.leagueGroupName || "Unassigned Group";
-            return (
-              <Card
-                key={fixture.id}
-                className="bg-[#131916] border-[rgba(255,255,255,0.06)] hover:border-[rgba(255,255,255,0.12)] transition-all"
-              >
-                <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        to="/fixtures/$id"
-                        params={{ id: fixture.id }}
-                        className="font-semibold text-[15px] text-[#F1F0EE] hover:text-[#10B981] transition-colors truncate"
-                      >
-                        {fixture.name}
-                      </Link>
-                      <StatusBadge status={fixture.status} />
-                      {fixture.result === "Win" && (
-                        <Badge
-                          variant="outline"
-                          className="bg-[#10B981]/15 text-[#10B981] border-[#10B981]/30 font-semibold text-xs px-2.5 py-0.5 gap-1 capitalize shadow-sm"
-                        >
-                          <Trophy className="size-3" /> Win
-                        </Badge>
-                      )}
-                      {fixture.result === "Loss" && (
-                        <Badge
-                          variant="outline"
-                          className="bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30 font-semibold text-xs px-2.5 py-0.5 gap-1 capitalize shadow-sm"
-                        >
-                          <XCircle className="size-3" /> Loss
-                        </Badge>
-                      )}
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-white/5 text-[#8FA89F] font-mono">
-                        {fixture.grade}
-                      </span>
-                    </div>
+        <Card className="bg-[#131916] border-[rgba(255,255,255,0.06)] overflow-hidden">
+          {/* Desktop aligned table */}
+          <div className="hidden lg:block overflow-x-auto">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="border-b border-[rgba(255,255,255,0.06)] bg-white/[0.02] text-left text-[11px] font-semibold uppercase tracking-wider text-[#8FA89F]">
+                  <th className="py-3 pl-5 pr-4 font-semibold">Fixture</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Schedule</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Group</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Status</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Proposal</th>
+                  <th className="py-3 pl-4 pr-5 font-semibold text-right whitespace-nowrap">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[rgba(255,255,255,0.06)]">
+                {processed.map((fixture) => {
+                  const group = s.leagueGroups.find((g) => g.id === fixture.leagueGroupId);
+                  const groupName = group?.name || fixture.leagueGroupName || "Unassigned";
+                  const pState = getProposalState(fixture);
+                  const proposedCount =
+                    fixture.proposedDates?.length || fixture.proposed_dates?.length || 0;
+                  const matchup = `${fixture.teamName} vs ${fixture.oppositionClub}`;
+                  const showMatchupSub =
+                    matchup.trim().toLowerCase() !== fixture.name.trim().toLowerCase();
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#8FA89F]">
-                      <span className="flex items-center gap-1.5">
+                  return (
+                    <tr
+                      key={fixture.id}
+                      className={cn(
+                        "hover:bg-white/[0.02] transition-colors align-middle",
+                        canDeleteFixture && selectedSet.has(fixture.id) && "bg-[#EF4444]/[0.05]",
+                      )}
+                    >
+                      <td className="py-3.5 pl-5 pr-4 max-w-[340px]">
+                        <div className="flex items-start gap-3 min-w-0">
+                          {canDeleteFixture && (
+                            <Checkbox
+                              checked={selectedSet.has(fixture.id)}
+                              onCheckedChange={(checked) =>
+                                toggleSelect(fixture.id, checked === true)
+                              }
+                              aria-label={`Select fixture ${fixture.name}`}
+                              className="mt-1 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                to="/fixtures/$id"
+                                params={{ id: fixture.id }}
+                                className="font-semibold text-[14px] text-[#F1F0EE] hover:text-[#10B981] transition-colors truncate"
+                              >
+                                {fixture.name}
+                              </Link>
+                              {fixture.grade && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-[rgba(255,255,255,0.06)] text-[#8FA89F] font-medium shrink-0">
+                                  {fixture.grade}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#8FA89F]">
+                              {showMatchupSub && <span className="truncate">{matchup}</span>}
+                              <span className="truncate">
+                                {fixture.matchType} · {fixture.venueType}
+                              </span>
+                              {fixture.clubLocation && (
+                                <span className="inline-flex items-center gap-1 truncate max-w-[260px]">
+                                  <MapPin className="size-3 shrink-0 text-[#34D399]" />
+                                  <span className="truncate">{fixture.clubLocation}</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 text-[12.5px] whitespace-nowrap">
+                        {fixture.date ? (
+                          <span className="inline-flex items-center gap-1.5 text-[#EEF2F0] font-medium">
+                            <Calendar className="size-3.5 shrink-0 text-[#10B981]" />
+                            <span>{fmtDateTime(fixture.date)}</span>
+                          </span>
+                        ) : proposedCount > 0 ? (
+                          <span className="inline-flex items-center gap-1.5 text-[#F59E0B] font-medium">
+                            <Clock className="size-3.5 shrink-0" />
+                            <span>{proposedCount} dates proposed</span>
+                          </span>
+                        ) : (
+                          <span className="text-[#8FA89F]">Date pending</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center rounded-md bg-white/5 border border-[rgba(255,255,255,0.08)] px-2 py-0.5 text-[11px] font-medium text-[#EEF2F0]">
+                          {groupName}
+                        </span>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <StatusBadge status={fixture.status} />
+                          {fixture.result === "Win" && (
+                            <Badge
+                              variant="outline"
+                              className="bg-[#10B981]/15 text-[#10B981] border-[#10B981]/30 font-semibold text-[10px] px-2 py-0.5 gap-1"
+                            >
+                              <Trophy className="size-2.5" /> Win
+                            </Badge>
+                          )}
+                          {fixture.result === "Loss" && (
+                            <Badge
+                              variant="outline"
+                              className="bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30 font-semibold text-[10px] px-2 py-0.5 gap-1"
+                            >
+                              <XCircle className="size-2.5" /> Loss
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        {pState === "accepted" ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/30">
+                            <CheckCircle2 className="size-3 shrink-0" /> Replied
+                          </span>
+                        ) : pState === "pending" ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+                            <Send className="size-3 shrink-0" /> Pending Reply
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/5 text-[#8FA89F] border border-[rgba(255,255,255,0.1)]">
+                            Not Sent
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 pl-4 pr-5 whitespace-nowrap text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {canCreatePlaySchedule && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-[#10B981] hover:text-[#10B981] hover:bg-[#10B981]/10 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                              onClick={() => handleCreatePlaySchedule(fixture)}
+                              disabled={
+                                creatingScheduleId === fixture.id || hasPlaySchedule(fixture)
+                              }
+                              title={
+                                hasPlaySchedule(fixture)
+                                  ? "PlaySchedule already created"
+                                  : "Create PlaySchedule"
+                              }
+                              aria-label={
+                                hasPlaySchedule(fixture)
+                                  ? "PlaySchedule already created"
+                                  : "Create PlaySchedule"
+                              }
+                            >
+                              {creatingScheduleId === fixture.id ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <CalendarPlus className="size-3.5" />
+                              )}
+                            </Button>
+                          )}
+                          <Button
+                            asChild
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 text-[#8FA89F] hover:text-white hover:bg-white/5"
+                            title="View fixture"
+                            aria-label="View fixture"
+                          >
+                            <Link to="/fixtures/$id" params={{ id: fixture.id }}>
+                              <Eye className="size-3.5" />
+                            </Link>
+                          </Button>
+                          {canEditFixture(fixture) && (
+                            <Button
+                              asChild
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-[#8FA89F] hover:text-white hover:bg-white/5"
+                              title="Edit fixture"
+                              aria-label="Edit fixture"
+                            >
+                              <Link to="/fixtures/$id/edit" params={{ id: fixture.id }}>
+                                <Pencil className="size-3.5" />
+                              </Link>
+                            </Button>
+                          )}
+                          {isAdmin && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-[#EF4444] hover:bg-[#EF4444]/10"
+                              onClick={() => requestDeleteFixture(fixture)}
+                              title="Delete fixture"
+                              aria-label="Delete fixture"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile / tablet stacked rows */}
+          <div className="lg:hidden divide-y divide-[rgba(255,255,255,0.06)]">
+            {processed.map((fixture) => {
+              const group = s.leagueGroups.find((g) => g.id === fixture.leagueGroupId);
+              const groupName = group?.name || fixture.leagueGroupName || "Unassigned";
+              const pState = getProposalState(fixture);
+              const proposedCount =
+                fixture.proposedDates?.length || fixture.proposed_dates?.length || 0;
+              const matchup = `${fixture.teamName} vs ${fixture.oppositionClub}`;
+              const showMatchupSub =
+                matchup.trim().toLowerCase() !== fixture.name.trim().toLowerCase();
+
+              return (
+                <div
+                  key={fixture.id}
+                  className={cn(
+                    "p-4 space-y-2.5",
+                    canDeleteFixture && selectedSet.has(fixture.id) && "bg-[#EF4444]/[0.05]",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {canDeleteFixture && (
+                        <Checkbox
+                          checked={selectedSet.has(fixture.id)}
+                          onCheckedChange={(checked) => toggleSelect(fixture.id, checked === true)}
+                          aria-label={`Select fixture ${fixture.name}`}
+                          className="mt-1 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to="/fixtures/$id"
+                            params={{ id: fixture.id }}
+                            className="font-semibold text-[14px] text-[#F1F0EE] hover:text-[#10B981] truncate"
+                          >
+                            {fixture.name}
+                          </Link>
+                          {fixture.grade && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-[rgba(255,255,255,0.06)] text-[#8FA89F] font-medium">
+                              {fixture.grade}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[12px] text-[#8FA89F] mt-0.5">
+                          {showMatchupSub ? `${matchup} · ` : ""}
+                          {fixture.matchType} · {fixture.venueType}
+                        </p>
+                      </div>
+                    </div>
+                    <StatusBadge status={fixture.status} />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
+                    {fixture.date ? (
+                      <span className="inline-flex items-center gap-1.5 text-[#EEF2F0] font-medium">
                         <Calendar className="size-3.5 text-[#10B981]" />
                         {fmtDateTime(fixture.date)}
                       </span>
-                      <span className="flex items-center gap-1.5">
-                        <Users className="size-3.5 text-[#38BDF8]" />
-                        {groupName}
+                    ) : proposedCount > 0 ? (
+                      <span className="inline-flex items-center gap-1.5 text-[#F59E0B] font-medium">
+                        <Clock className="size-3.5" />
+                        {proposedCount} dates proposed
                       </span>
-                      <span className="flex items-center gap-1.5">
-                        <Shield className="size-3.5 text-[#F59E0B]" />
-                        {fixture.teamName} vs {fixture.oppositionClub}
+                    ) : (
+                      <span className="text-[#8FA89F]">Date pending</span>
+                    )}
+                    <span className="inline-flex items-center rounded-md bg-white/5 border border-[rgba(255,255,255,0.08)] px-2 py-0.5 text-[11px] font-medium text-[#EEF2F0]">
+                      {groupName}
+                    </span>
+                    {pState === "accepted" ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/30">
+                        <CheckCircle2 className="size-3" /> Replied
                       </span>
-                      <span className="flex items-center gap-1.5">
-                        <Building className="size-3.5 text-[#A78BFA]" />
-                        {fixture.matchType} ({fixture.venueType})
+                    ) : pState === "pending" ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+                        <Send className="size-3" /> Pending Reply
                       </span>
-                      {fixture.clubLocation && (
-                        <span className="flex items-center gap-1.5">
-                          <MapPin className="size-3.5 text-[#34D399]" />
-                          {fixture.clubLocation}
-                        </span>
-                      )}
-                    </div>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/5 text-[#8FA89F] border border-[rgba(255,255,255,0.1)]">
+                        Not Sent
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                  {fixture.clubLocation && (
+                    <p className="inline-flex items-center gap-1 text-[12px] text-[#8FA89F]">
+                      <MapPin className="size-3 shrink-0 text-[#34D399]" />
+                      {fixture.clubLocation}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-end gap-1 pt-1">
+                    {canCreatePlaySchedule && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-8 text-[#10B981] hover:text-[#10B981] hover:bg-[#10B981]/10 disabled:opacity-40"
+                        onClick={() => handleCreatePlaySchedule(fixture)}
+                        disabled={creatingScheduleId === fixture.id || hasPlaySchedule(fixture)}
+                        title={
+                          hasPlaySchedule(fixture)
+                            ? "PlaySchedule already created"
+                            : "Create PlaySchedule"
+                        }
+                      >
+                        {creatingScheduleId === fixture.id ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <CalendarPlus className="size-3.5" />
+                        )}
+                      </Button>
+                    )}
                     <Button
                       asChild
                       variant="ghost"
-                      size="sm"
-                      className="h-8 px-2.5 text-[#8FA89F] hover:text-white hover:bg-white/5"
+                      size="icon"
+                      className="size-8 text-[#8FA89F] hover:text-white hover:bg-white/5"
                     >
                       <Link to="/fixtures/$id" params={{ id: fixture.id }}>
-                        <Eye className="size-3.5 mr-1" /> View
+                        <Eye className="size-3.5" />
                       </Link>
                     </Button>
                     {canEditFixture(fixture) && (
                       <Button
                         asChild
                         variant="ghost"
-                        size="sm"
-                        className="h-8 px-2.5 text-[#8FA89F] hover:text-white hover:bg-white/5"
+                        size="icon"
+                        className="size-8 text-[#8FA89F] hover:text-white hover:bg-white/5"
                       >
                         <Link to="/fixtures/$id/edit" params={{ id: fixture.id }}>
-                          <Pencil className="size-3.5 mr-1" /> Edit
+                          <Pencil className="size-3.5" />
                         </Link>
                       </Button>
                     )}
@@ -756,11 +1305,11 @@ function FixturesList() {
                       </Button>
                     )}
                   </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
       )}
 
       {/* Report Export Dialog */}

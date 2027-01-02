@@ -835,6 +835,7 @@ function normalizeFixtureStatus(status?: string): string {
 export const FIXTURE_REPORT_STATUS = [
   { value: "all", label: "All statuses" },
   { value: "Created", label: "Created" },
+  { value: "Accepted", label: "Accepted" },
   { value: "Scheduled", label: "Scheduled" },
   { value: "Confirmed", label: "Confirmed" },
   { value: "Completed", label: "Completed" },

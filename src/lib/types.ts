@@ -103,6 +103,23 @@ export interface HolidayItem {
   date: string;
 }
 
+export type ProposalDayOfWeek =
+  | "Monday"
+  | "Tuesday"
+  | "Wednesday"
+  | "Thursday"
+  | "Friday"
+  | "Saturday"
+  | "Sunday";
+
+export interface ProposalSlotItem {
+  id: string;
+  day: ProposalDayOfWeek;
+  startTime: string; // "HH:mm" (24-hour)
+  endTime: string;   // "HH:mm" (24-hour, startTime + 2 hrs)
+  slots: number;
+}
+
 export interface LeagueGroupMember {
   id: string;
   firstName: string;
@@ -125,6 +142,7 @@ export interface LeagueGroup {
 
 export type FixtureStatus =
   | "Created"
+  | "Accepted"
   | "Scheduled"
   | "Confirmed"
   | "Completed"
@@ -137,6 +155,22 @@ export interface Fixture {
   fixtureId?: string;
   name: string;
   date: string;
+  proposedDates?: string[];
+  proposed_dates?: string[];
+  proposalSent?: boolean;
+  proposal_sent?: boolean;
+  proposalSentAt?: string | null;
+  proposal_sent_at?: string | null;
+  proposalExpiresAt?: string | null;
+  proposal_expires_at?: string | null;
+  proposalSelectedDate?: string | null;
+  proposal_selected_date?: string | null;
+  proposalRespondedAt?: string | null;
+  proposal_responded_at?: string | null;
+  proposalRespondedBy?: string | null;
+  proposal_responded_by?: string | null;
+  proposalLocked?: boolean;
+  proposal_locked?: boolean;
   leagueGroupId: string;
   leagueGroupName?: string;
   leagueGroupType?: "Adult" | "Junior" | string;
@@ -151,6 +185,10 @@ export interface Fixture {
   email_sent?: boolean;
   emailSentAt?: string | null;
   email_sent_at?: string | null;
+  playScheduleId?: string | null;
+  play_schedule_id?: string | null;
+  hasPlaySchedule?: boolean;
+  has_play_schedule?: boolean;
   grade: string;
   status: FixtureStatus;
   result?: "Win" | "Loss" | null;

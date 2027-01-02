@@ -18,13 +18,14 @@ import type {
   Fixture,
   PlayerPositionItem,
   HolidayItem,
+  ProposalSlotItem,
   EmailTemplateDefinition,
   PolicyDocument,
   PolicyType,
   PolicySourceType,
   ImpersonationInfo,
 } from "./types";
-import { api } from "./api";
+import { api, setSuppress401Redirect } from "./api";
 
 interface State {
   currentUserId: string | null;
@@ -32,6 +33,7 @@ interface State {
   activeRole: Role | null;
   isImpersonating: boolean;
   impersonationAdmin: ImpersonationInfo | null;
+  isExitingImpersonation: boolean;
   users: User[];
   members: Member[];
   creditRequests: CreditRequest[];
@@ -58,6 +60,7 @@ interface State {
   fixtures: Fixture[];
   matchTypes: string[];
   venueTypes: string[];
+  proposalSlots: ProposalSlotItem[];
   adminRoles: AdminRole[];
   allPermissions: Permission[];
   adminUsers: User[];
@@ -137,7 +140,9 @@ interface State {
     memberId: string,
     onBeforeStateChange?: () => Promise<void> | void,
   ) => Promise<User>;
-  exitLoginAs: () => Promise<{ adminUser: User | null; returnPath: string }>;
+  exitLoginAs: (
+    onNavigate?: (returnPath: string) => Promise<void> | void,
+  ) => Promise<{ adminUser: User | null; returnPath: string }>;
   logout: () => Promise<void>;
 
   // user admin
@@ -308,6 +313,7 @@ interface State {
     juniorDiscountMode?: "percent" | "amount";
     matchTypes?: string[];
     venueTypes?: string[];
+    proposalSlots?: ProposalSlotItem[];
     emailTemplates?: Record<string, Partial<EmailTemplateDefinition>>;
   }) => Promise<void>;
   updateProfile: (profile: {
@@ -352,6 +358,7 @@ interface State {
   updateFixture: (id: string, fixture: Partial<Fixture>) => Promise<Fixture>;
   fetchFixtureById: (id: string) => Promise<Fixture | null>;
   deleteFixture: (id: string) => Promise<void>;
+  bulkDeleteFixtures: (ids: string[]) => Promise<number>;
   sendFixtureMail: (
     fixtureId?: string,
     payload?: Partial<Fixture>,
@@ -362,6 +369,14 @@ interface State {
     recipients?: string[];
     to?: string[];
     cc?: string[];
+  }>;
+  sendFixtureProposal: (
+    fixtureId: string,
+    payload?: Partial<Fixture>,
+  ) => Promise<{
+    message: string;
+    to?: string[];
+    fixture?: Fixture;
   }>;
   setActiveRole: (role: Role) => void;
   bulkUploadMembers: (file: File, options?: { allowExamples?: boolean }) => Promise<number>;
@@ -432,6 +447,7 @@ export const useStore = create<State>((set, get) => ({
   activeRole: getInitialActiveRole(),
   isImpersonating: getInitialIsImpersonating(),
   impersonationAdmin: null,
+  isExitingImpersonation: false,
   users: [],
   members: [],
   creditRequests: [],
@@ -443,6 +459,7 @@ export const useStore = create<State>((set, get) => ({
   fixtures: [],
   matchTypes: ["Friendly", "League", "Tournament", "Practice"],
   venueTypes: ["Home", "Away"],
+  proposalSlots: [],
   adminRoles: [],
   allPermissions: [],
   adminUsers: [],
@@ -515,6 +532,7 @@ export const useStore = create<State>((set, get) => ({
         coaches: settings.coaches || ["Coach Lee", "Coach Alex", "Coach Sarah"],
         matchTypes: settings.matchTypes || ["Friendly", "League", "Tournament", "Practice"],
         venueTypes: settings.venueTypes || ["Home", "Away"],
+        proposalSlots: settings.proposalSlots || [],
         grades: settings.grades || [],
         adultGrades: settings.adultGrades || [],
         juniorGrades: settings.juniorGrades || [],
@@ -725,6 +743,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   syncData: async () => {
+    const requestToken =
+      typeof window !== "undefined" ? localStorage.getItem("clubapp_token") : null;
     try {
       const syncRes = await api.get<{
         members: Member[];
@@ -741,6 +761,7 @@ export const useStore = create<State>((set, get) => ({
           coaches?: string[];
           matchTypes?: string[];
           venueTypes?: string[];
+          proposalSlots?: ProposalSlotItem[];
           grades: string[];
           adultGrades?: string[];
           juniorGrades?: string[];
@@ -789,6 +810,13 @@ export const useStore = create<State>((set, get) => ({
         users: User[];
       }>("/sync-data");
 
+      if (
+        typeof window !== "undefined" &&
+        requestToken !== localStorage.getItem("clubapp_token")
+      ) {
+        return;
+      }
+
       const {
         members,
         schedules,
@@ -820,6 +848,7 @@ export const useStore = create<State>((set, get) => ({
         coaches: settings.coaches || ["Coach Lee", "Coach Alex", "Coach Sarah"],
         matchTypes: settings.matchTypes || ["Friendly", "League", "Tournament", "Practice"],
         venueTypes: settings.venueTypes || ["Home", "Away"],
+        proposalSlots: settings.proposalSlots || [],
         grades: settings.grades,
         adultGrades: settings.adultGrades || [],
         juniorGrades: settings.juniorGrades || [],
@@ -892,6 +921,12 @@ export const useStore = create<State>((set, get) => ({
           ? Promise.resolve(syncRes.transactions)
           : api.get<Transaction[]>("/transactions").catch(() => [] as Transaction[]),
       ]).then(([rotations, trainingDates, transactions]) => {
+        if (
+          typeof window !== "undefined" &&
+          requestToken !== localStorage.getItem("clubapp_token")
+        ) {
+          return;
+        }
         set({ rotations, trainingDates, transactions });
       });
     } catch (e) {
@@ -1006,7 +1041,15 @@ export const useStore = create<State>((set, get) => ({
     return res.user;
   },
 
-  exitLoginAs: async () => {
+  exitLoginAs: async (onNavigate) => {
+    if (get().isExitingImpersonation) {
+      const returnPath =
+        (typeof window !== "undefined"
+          ? localStorage.getItem("clubapp_original_admin_path")
+          : null) || "/members";
+      return { adminUser: get().currentUser, returnPath };
+    }
+
     const adminToken =
       typeof window !== "undefined"
         ? localStorage.getItem("clubapp_original_admin_token")
@@ -1024,80 +1067,123 @@ export const useStore = create<State>((set, get) => ({
         ? localStorage.getItem("clubapp_original_admin_path")
         : null) || "/members";
 
-    // 1. Ask backend to terminate the impersonation session and revoke member token
+    let isRedirecting = false;
+    set({ isExitingImpersonation: true });
+    setSuppress401Redirect(true);
+
     try {
-      await api.post("/exit-login-as");
-    } catch (e) {
-      console.warn("Backend exit impersonation call failed or token already revoked", e);
-    }
-
-    // 2. Clear impersonation backup keys
-    if (typeof window !== "undefined") {
-      localStorage.removeItem("clubapp_original_admin_token");
-      localStorage.removeItem("clubapp_original_admin_user_id");
-      localStorage.removeItem("clubapp_original_admin_role");
-      localStorage.removeItem("clubapp_original_admin_path");
-      localStorage.removeItem("clubapp_is_impersonating");
-    }
-
-    // 3. Ensure we have preserved Admin token
-    if (!adminToken) {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("clubapp_token");
-        localStorage.removeItem("clubapp_user_id");
-        localStorage.removeItem("clubapp_active_role");
-        window.location.href = "/login";
+      // 1. Ask backend to terminate the impersonation session and revoke member token
+      try {
+        await api.post("/exit-login-as");
+      } catch (e) {
+        console.warn("Backend exit impersonation call failed or token already revoked", e);
       }
+
+      // 2. Clear impersonation backup keys
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("clubapp_original_admin_token");
+        localStorage.removeItem("clubapp_original_admin_user_id");
+        localStorage.removeItem("clubapp_original_admin_role");
+        localStorage.removeItem("clubapp_original_admin_path");
+        localStorage.removeItem("clubapp_is_impersonating");
+      }
+
+      // 3. Ensure we have preserved Admin token
+      if (!adminToken) {
+        isRedirecting = true;
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("clubapp_token");
+          localStorage.removeItem("clubapp_user_id");
+          localStorage.removeItem("clubapp_active_role");
+          window.location.href = "/login";
+        }
+        set({
+          currentUserId: null,
+          currentUser: null,
+          activeRole: null,
+          isImpersonating: false,
+          impersonationAdmin: null,
+        });
+        throw new Error("Admin session not found. Please log in again.");
+      }
+
+      // 4. Restore Admin token and user details to localStorage
+      if (typeof window !== "undefined") {
+        localStorage.setItem("clubapp_token", adminToken);
+        if (adminUserId) {
+          localStorage.setItem("clubapp_user_id", adminUserId);
+        }
+        localStorage.setItem("clubapp_active_role", adminRole);
+      }
+
+      // 5. Verify the restored Admin session with the backend without mutating UI state prematurely
+      let adminUser: User | null = null;
+      try {
+        adminUser = await api.get<User>("/me");
+      } catch {
+        isRedirecting = true;
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("clubapp_user_id");
+          localStorage.removeItem("clubapp_token");
+          localStorage.removeItem("clubapp_active_role");
+          window.location.href = "/login";
+        }
+        set({
+          currentUserId: null,
+          currentUser: null,
+          activeRole: null,
+          isImpersonating: false,
+          impersonationAdmin: null,
+        });
+        throw new Error("Admin session has expired. Please log in again.");
+      }
+
+      if (!adminUser || adminUser.role !== "admin") {
+        isRedirecting = true;
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("clubapp_token");
+          localStorage.removeItem("clubapp_user_id");
+          localStorage.removeItem("clubapp_active_role");
+          window.location.href = "/login";
+        }
+        set({
+          currentUserId: null,
+          currentUser: null,
+          activeRole: null,
+          isImpersonating: false,
+          impersonationAdmin: null,
+        });
+        throw new Error("Admin session has expired. Please log in again.");
+      }
+
+      if (typeof window !== "undefined") {
+        localStorage.setItem("clubapp_user_id", adminUser.id);
+        localStorage.setItem("clubapp_active_role", "admin");
+      }
+
+      // 6. Atomically switch to the verified Admin session
       set({
-        currentUserId: null,
-        currentUser: null,
-        activeRole: null,
+        currentUserId: adminUser.id,
+        currentUser: adminUser,
+        activeRole: "admin",
         isImpersonating: false,
         impersonationAdmin: null,
       });
-      throw new Error("Admin session not found. Please log in again.");
-    }
 
-    // 4. Restore Admin token and user details to localStorage
-    if (typeof window !== "undefined") {
-      localStorage.setItem("clubapp_token", adminToken);
-      if (adminUserId) {
-        localStorage.setItem("clubapp_user_id", adminUserId);
+      // 7. Navigate to the Admin return route and sync Admin data concurrently before revealing UI
+      const syncPromise = get().syncData();
+      if (onNavigate) {
+        await onNavigate(returnPath);
       }
-      localStorage.setItem("clubapp_active_role", adminRole);
-    }
+      await syncPromise;
 
-    set({
-      currentUserId: adminUserId,
-      activeRole: adminRole as Role,
-      isImpersonating: false,
-      impersonationAdmin: null,
-    });
-
-    // 5. Verify the restored Admin session with the backend
-    const adminUser = await get().syncCurrentUser();
-
-    if (!adminUser || adminUser.role !== "admin") {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("clubapp_token");
-        localStorage.removeItem("clubapp_user_id");
-        localStorage.removeItem("clubapp_active_role");
-        window.location.href = "/login";
+      return { adminUser, returnPath };
+    } finally {
+      setSuppress401Redirect(false);
+      if (!isRedirecting) {
+        set({ isExitingImpersonation: false });
       }
-      set({
-        currentUserId: null,
-        currentUser: null,
-        activeRole: null,
-        isImpersonating: false,
-        impersonationAdmin: null,
-      });
-      throw new Error("Admin session has expired. Please log in again.");
     }
-
-    set({ activeRole: "admin" });
-    await get().syncData();
-
-    return { adminUser, returnPath };
   },
 
   logout: async () => {
@@ -1542,6 +1628,7 @@ export const useStore = create<State>((set, get) => ({
       grades: string[];
       adultGrades?: string[];
       juniorGrades?: string[];
+      proposalSlots?: ProposalSlotItem[];
       holidays: string[];
       holidayItems?: HolidayItem[];
       playerPositions: string[];
@@ -1582,6 +1669,7 @@ export const useStore = create<State>((set, get) => ({
       grades: updated.grades,
       adultGrades: updated.adultGrades || [],
       juniorGrades: updated.juniorGrades || [],
+      proposalSlots: updated.proposalSlots || [],
       holidays: updated.holidays || [],
       holidayItems:
         updated.holidayItems || (updated.holidays || []).map((date) => ({ name: "", date })),
@@ -1703,6 +1791,18 @@ export const useStore = create<State>((set, get) => ({
     await get().syncData();
   },
 
+  bulkDeleteFixtures: async (ids) => {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return 0;
+    const res = await api.post<{ deletedCount?: number }>("/fixtures/bulk-delete", { ids: unique });
+    const drop = new Set(unique);
+    set((state) => ({
+      fixtures: state.fixtures.filter((item) => !drop.has(item.id)),
+    }));
+    await get().syncData();
+    return res.deletedCount ?? unique.length;
+  },
+
   sendFixtureMail: async (fixtureId?: string, payload?: Partial<Fixture>) => {
     const url = fixtureId ? `/fixtures/${fixtureId}/send-mail` : `/fixtures/send-mail`;
     const res = await api.post<{
@@ -1727,6 +1827,25 @@ export const useStore = create<State>((set, get) => ({
             : f
         ),
       }));
+    }
+    return res;
+  },
+
+  sendFixtureProposal: async (fixtureId: string, payload?: Partial<Fixture>) => {
+    const res = await api.post<{
+      message: string;
+      to?: string[];
+      fixture?: Fixture;
+    }>(`/fixtures/${fixtureId}/send-proposal`, payload || {});
+    if (res.fixture) {
+      set((state) => {
+        const exists = state.fixtures.some((f) => f.id === fixtureId);
+        return {
+          fixtures: exists
+            ? state.fixtures.map((f) => (f.id === fixtureId ? res.fixture! : f))
+            : [...state.fixtures, res.fixture!],
+        };
+      });
     }
     return res;
   },

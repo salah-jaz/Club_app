@@ -13,6 +13,7 @@ import { Route as RegisterRouteImport } from './routes/register'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as FixtureProposalTokenRouteImport } from './routes/fixture-proposal.$token'
 import { Route as AuthenticatedTransactionsRouteImport } from './routes/_authenticated/transactions'
 import { Route as AuthenticatedTrainingsRouteImport } from './routes/_authenticated/trainings'
 import { Route as AuthenticatedTrainingRouteImport } from './routes/_authenticated/training'
@@ -34,6 +35,7 @@ import { Route as AuthenticatedAdminManagementRouteImport } from './routes/_auth
 import { Route as AuthenticatedTrainingsNewRouteImport } from './routes/_authenticated/trainings.new'
 import { Route as AuthenticatedSchedulesNewRouteImport } from './routes/_authenticated/schedules.new'
 import { Route as AuthenticatedMembersAddRouteImport } from './routes/_authenticated/members.add'
+import { Route as AuthenticatedFixturesTeamsRouteImport } from './routes/_authenticated/fixtures.teams'
 import { Route as AuthenticatedFixturesNewRouteImport } from './routes/_authenticated/fixtures.new'
 import { Route as AuthenticatedTrainingsIdIndexRouteImport } from './routes/_authenticated/trainings.$id.index'
 import { Route as AuthenticatedSchedulesIdIndexRouteImport } from './routes/_authenticated/schedules.$id.index'
@@ -60,6 +62,11 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FixtureProposalTokenRoute = FixtureProposalTokenRouteImport.update({
+  id: '/fixture-proposal/$token',
+  path: '/fixture-proposal/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedTransactionsRoute =
@@ -174,6 +181,12 @@ const AuthenticatedMembersAddRoute = AuthenticatedMembersAddRouteImport.update({
   path: '/add',
   getParentRoute: () => AuthenticatedMembersRoute,
 } as any)
+const AuthenticatedFixturesTeamsRoute =
+  AuthenticatedFixturesTeamsRouteImport.update({
+    id: '/teams',
+    path: '/teams',
+    getParentRoute: () => AuthenticatedFixturesRoute,
+  } as any)
 const AuthenticatedFixturesNewRoute =
   AuthenticatedFixturesNewRouteImport.update({
     id: '/new',
@@ -245,7 +258,9 @@ export interface FileRoutesByFullPath {
   '/training': typeof AuthenticatedTrainingRoute
   '/trainings': typeof AuthenticatedTrainingsRouteWithChildren
   '/transactions': typeof AuthenticatedTransactionsRoute
+  '/fixture-proposal/$token': typeof FixtureProposalTokenRoute
   '/fixtures/new': typeof AuthenticatedFixturesNewRoute
+  '/fixtures/teams': typeof AuthenticatedFixturesTeamsRoute
   '/members/add': typeof AuthenticatedMembersAddRoute
   '/schedules/new': typeof AuthenticatedSchedulesNewRoute
   '/trainings/new': typeof AuthenticatedTrainingsNewRoute
@@ -279,7 +294,9 @@ export interface FileRoutesByTo {
   '/training': typeof AuthenticatedTrainingRoute
   '/trainings': typeof AuthenticatedTrainingsRouteWithChildren
   '/transactions': typeof AuthenticatedTransactionsRoute
+  '/fixture-proposal/$token': typeof FixtureProposalTokenRoute
   '/fixtures/new': typeof AuthenticatedFixturesNewRoute
+  '/fixtures/teams': typeof AuthenticatedFixturesTeamsRoute
   '/members/add': typeof AuthenticatedMembersAddRoute
   '/schedules/new': typeof AuthenticatedSchedulesNewRoute
   '/trainings/new': typeof AuthenticatedTrainingsNewRoute
@@ -315,7 +332,9 @@ export interface FileRoutesById {
   '/_authenticated/training': typeof AuthenticatedTrainingRoute
   '/_authenticated/trainings': typeof AuthenticatedTrainingsRouteWithChildren
   '/_authenticated/transactions': typeof AuthenticatedTransactionsRoute
+  '/fixture-proposal/$token': typeof FixtureProposalTokenRoute
   '/_authenticated/fixtures/new': typeof AuthenticatedFixturesNewRoute
+  '/_authenticated/fixtures/teams': typeof AuthenticatedFixturesTeamsRoute
   '/_authenticated/members/add': typeof AuthenticatedMembersAddRoute
   '/_authenticated/schedules/new': typeof AuthenticatedSchedulesNewRoute
   '/_authenticated/trainings/new': typeof AuthenticatedTrainingsNewRoute
@@ -351,7 +370,9 @@ export interface FileRouteTypes {
     | '/training'
     | '/trainings'
     | '/transactions'
+    | '/fixture-proposal/$token'
     | '/fixtures/new'
+    | '/fixtures/teams'
     | '/members/add'
     | '/schedules/new'
     | '/trainings/new'
@@ -385,7 +406,9 @@ export interface FileRouteTypes {
     | '/training'
     | '/trainings'
     | '/transactions'
+    | '/fixture-proposal/$token'
     | '/fixtures/new'
+    | '/fixtures/teams'
     | '/members/add'
     | '/schedules/new'
     | '/trainings/new'
@@ -420,7 +443,9 @@ export interface FileRouteTypes {
     | '/_authenticated/training'
     | '/_authenticated/trainings'
     | '/_authenticated/transactions'
+    | '/fixture-proposal/$token'
     | '/_authenticated/fixtures/new'
+    | '/_authenticated/fixtures/teams'
     | '/_authenticated/members/add'
     | '/_authenticated/schedules/new'
     | '/_authenticated/trainings/new'
@@ -438,6 +463,7 @@ export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   LoginRoute: typeof LoginRoute
   RegisterRoute: typeof RegisterRoute
+  FixtureProposalTokenRoute: typeof FixtureProposalTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -468,6 +494,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/fixture-proposal/$token': {
+      id: '/fixture-proposal/$token'
+      path: '/fixture-proposal/$token'
+      fullPath: '/fixture-proposal/$token'
+      preLoaderRoute: typeof FixtureProposalTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/transactions': {
@@ -617,6 +650,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedMembersAddRouteImport
       parentRoute: typeof AuthenticatedMembersRoute
     }
+    '/_authenticated/fixtures/teams': {
+      id: '/_authenticated/fixtures/teams'
+      path: '/teams'
+      fullPath: '/fixtures/teams'
+      preLoaderRoute: typeof AuthenticatedFixturesTeamsRouteImport
+      parentRoute: typeof AuthenticatedFixturesRoute
+    }
     '/_authenticated/fixtures/new': {
       id: '/_authenticated/fixtures/new'
       path: '/new'
@@ -678,12 +718,14 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedFixturesRouteChildren {
   AuthenticatedFixturesNewRoute: typeof AuthenticatedFixturesNewRoute
+  AuthenticatedFixturesTeamsRoute: typeof AuthenticatedFixturesTeamsRoute
   AuthenticatedFixturesIdEditRoute: typeof AuthenticatedFixturesIdEditRoute
   AuthenticatedFixturesIdIndexRoute: typeof AuthenticatedFixturesIdIndexRoute
 }
 
 const AuthenticatedFixturesRouteChildren: AuthenticatedFixturesRouteChildren = {
   AuthenticatedFixturesNewRoute: AuthenticatedFixturesNewRoute,
+  AuthenticatedFixturesTeamsRoute: AuthenticatedFixturesTeamsRoute,
   AuthenticatedFixturesIdEditRoute: AuthenticatedFixturesIdEditRoute,
   AuthenticatedFixturesIdIndexRoute: AuthenticatedFixturesIdIndexRoute,
 }
@@ -792,6 +834,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   LoginRoute: LoginRoute,
   RegisterRoute: RegisterRoute,
+  FixtureProposalTokenRoute: FixtureProposalTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

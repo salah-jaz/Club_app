@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Badge } from "@/components/ui/badge";
-import { fmtDateTime } from "@/lib/format";
+import { fmtDateTime, formatToDateTimeLocal, parseScheduleDateTime } from "@/lib/format";
 import { toast } from "sonner";
 import { validateCaptainEmails } from "./fixtures.new";
 import {
@@ -26,6 +26,10 @@ import {
   Loader2,
   RefreshCw,
   Mail,
+  Send,
+  CalendarClock,
+  CheckCircle2,
+  Lock,
 } from "lucide-react";
 import {
   Table,
@@ -62,6 +66,7 @@ function FixtureDetailPage() {
   const leagueGroups = useStore((s) => s.leagueGroups);
   const deleteFixture = useStore((s) => s.deleteFixture);
   const sendFixtureMail = useStore((s) => s.sendFixtureMail);
+  const sendFixtureProposal = useStore((s) => s.sendFixtureProposal);
   const fetchFixtureById = useStore((s) => s.fetchFixtureById);
   const emailTemplates = useStore((s) => s.emailTemplates);
 
@@ -69,6 +74,7 @@ function FixtureDetailPage() {
   const [loading, setLoading] = useState(!fixture);
   const [notFound, setNotFound] = useState(false);
   const [sendingMail, setSendingMail] = useState(false);
+  const [sendingProposal, setSendingProposal] = useState(false);
   const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
   const [loadingGroupDetails, setLoadingGroupDetails] = useState(false);
   const [fetchedGroup, setFetchedGroup] = useState<LeagueGroup | null>(null);
@@ -218,6 +224,65 @@ function FixtureDetailPage() {
       console.error("Failed to load latest group membership data:", err);
     } finally {
       setLoadingGroupDetails(false);
+    }
+  };
+
+  const proposedDates = (fixture.proposedDates || fixture.proposed_dates || []) as string[];
+  const proposalSent = Boolean(fixture.proposalSent || fixture.proposal_sent);
+  const proposalLocked = Boolean(fixture.proposalLocked || fixture.proposal_locked);
+  const proposalSelectedDate =
+    fixture.proposalSelectedDate || fixture.proposal_selected_date || null;
+  const proposalRespondedAt =
+    fixture.proposalRespondedAt || fixture.proposal_responded_at || null;
+  const proposalRespondedBy =
+    fixture.proposalRespondedBy || fixture.proposal_responded_by || null;
+
+  const handleProposalSend = async () => {
+    if (sendingProposal || sendingMail) return;
+    if (proposalLocked) {
+      toast.error("A proposed date has already been confirmed and locked for this fixture.");
+      return;
+    }
+    const isProposalEnabled =
+      emailTemplates?.fixture_proposal?.is_enabled !== false;
+    if (!isProposalEnabled) {
+      toast.error(
+        "Fixture Proposal Notification is currently disabled. Enable it under Email Templates & Notifications to send proposals.",
+      );
+      return;
+    }
+    if (proposedDates.length === 0) {
+      toast.error("No proposed dates found. Please add proposed dates in Edit Fixture first.");
+      return;
+    }
+    const oppCheck = validateCaptainEmails(
+      fixture.oppositionCaptainEmail || "",
+      "Opposition Club / Team Captain Email",
+    );
+    if (!oppCheck.valid || !oppCheck.normalized) {
+      toast.error(
+        oppCheck.error ||
+          "Please enter at least one valid email address in Opposition Club / Team Captain Email before sending a proposal.",
+      );
+      return;
+    }
+    setSendingProposal(true);
+    try {
+      const res = await sendFixtureProposal(fixture.id, {
+        proposedDates,
+        oppositionCaptainEmail: oppCheck.normalized,
+      });
+      toast.success(
+        res?.message || "Fixture proposal email sent successfully to opposition captain.",
+      );
+    } catch (err: any) {
+      toast.error(
+        err?.message ||
+          err?.response?.data?.message ||
+          "Failed to send fixture proposal email.",
+      );
+    } finally {
+      setSendingProposal(false);
     }
   };
 
@@ -450,10 +515,50 @@ function FixtureDetailPage() {
 
       <PageHeader
         title={fixture.name}
-        description={`Fixture scheduled for ${fmtDateTime(fixture.date)}`}
+        description={
+          fixture.date
+            ? `Fixture scheduled for ${fmtDateTime(fixture.date)}`
+            : "Fixture date pending proposal selection"
+        }
         backTo="/fixtures"
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            {proposedDates.length > 0 && fixture.oppositionCaptainEmail && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={sendingProposal || sendingMail || proposalLocked}
+                onClick={handleProposalSend}
+                className={cn(
+                  "h-[38px] px-3.5 gap-1.5 text-xs font-semibold transition-colors",
+                  sendingProposal || proposalLocked
+                    ? "border-white/10 bg-white/5 text-[#8FA89F] cursor-not-allowed opacity-80"
+                    : "border-[#F59E0B]/40 text-[#F59E0B] hover:bg-[#F59E0B]/10 cursor-pointer"
+                )}
+                title={
+                  proposalLocked
+                    ? "A date has already been confirmed for this fixture proposal"
+                    : "Send proposed fixture dates only to opposition captain email"
+                }
+              >
+                {sendingProposal ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Sending Proposal...</span>
+                  </>
+                ) : proposalLocked ? (
+                  <>
+                    <Lock className="size-3.5" />
+                    <span>Proposal Confirmed</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="size-3.5" />
+                    <span>{proposalSent ? "Resend Proposal" : "Proposal Send"}</span>
+                  </>
+                )}
+              </Button>
+            )}
             {(fixture.homeCaptainEmail || fixture.oppositionCaptainEmail) && (
               <Button
                 variant="outline"
@@ -561,6 +666,116 @@ function FixtureDetailPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Proposal Dates & Reply Section */}
+      {(proposedDates.length > 0 || proposalSent || proposalSelectedDate) && (
+        <Card className="bg-[#131916] border-[rgba(255,255,255,0.06)] signature-card-top overflow-hidden">
+          <CardHeader className="pb-3 border-b border-[rgba(255,255,255,0.06)] flex flex-row items-center justify-between gap-4 flex-wrap">
+            <div>
+              <CardTitle className="text-[12px] font-bold tracking-[0.12em] text-[#34D399] uppercase flex items-center gap-1.5">
+                <CalendarClock className="size-4" />
+                Proposed Dates &amp; Reply
+              </CardTitle>
+              <p className="text-xs text-[#8FA89F] mt-0.5">
+                Date proposal options sent to the opposition captain and their selected reply
+              </p>
+            </div>
+            <div className="shrink-0">
+              {proposalLocked && proposalSelectedDate ? (
+                <Badge
+                  variant="outline"
+                  className="bg-[#10B981]/15 text-[#10B981] border-[#10B981]/30 font-semibold text-xs px-3 py-1 gap-1.5"
+                >
+                  <CheckCircle2 className="size-3.5" /> Date Confirmed &amp; Locked
+                </Badge>
+              ) : proposalSent ? (
+                <Badge
+                  variant="outline"
+                  className="bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30 font-semibold text-xs px-3 py-1 gap-1.5"
+                >
+                  <Clock className="size-3.5" /> Proposal Sent · Awaiting Reply
+                </Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="bg-[#1A2120] text-[#8FA89F] border-[rgba(255,255,255,0.10)] font-medium text-xs px-3 py-1"
+                >
+                  Proposal Not Sent
+                </Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="pt-4 space-y-4">
+            {proposalSelectedDate && (
+              <div className="rounded-xl border border-[#10B981]/30 bg-[#10B981]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="size-10 rounded-xl bg-[#10B981]/20 border border-[#10B981]/30 flex items-center justify-center text-[#10B981] shrink-0">
+                    <CheckCircle2 className="size-5" />
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-bold tracking-wider text-[#10B981] uppercase block">
+                      Opposition Selected Date
+                    </span>
+                    <p className="text-base font-bold text-[#F1F0EE] mt-0.5">
+                      {parseScheduleDateTime(proposalSelectedDate)?.label || fmtDateTime(proposalSelectedDate)}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#8FA89F] mt-1">
+                      {proposalRespondedBy && (
+                        <span>From: <span className="text-[#EEF2F0]">{proposalRespondedBy}</span></span>
+                      )}
+                      {proposalRespondedAt && (
+                        <span>Replied: <span className="text-[#EEF2F0]">{new Date(proposalRespondedAt).toLocaleString()}</span></span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#10B981] shrink-0">
+                  <Lock className="size-3.5" /> Auto-filled to Date &amp; Time
+                </span>
+              </div>
+            )}
+
+            {proposedDates.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {proposedDates.map((pd) => {
+                  const parsed = parseScheduleDateTime(pd);
+                  const isChosen =
+                    Boolean(proposalSelectedDate) &&
+                    formatToDateTimeLocal(proposalSelectedDate) ===
+                      formatToDateTimeLocal(pd);
+                  return (
+                    <div
+                      key={pd}
+                      className={cn(
+                        "rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2",
+                        isChosen
+                          ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
+                          : "border-[rgba(255,255,255,0.06)] bg-[#1A2120]/40 text-[#EEF2F0]",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">
+                          {parsed ? `${parsed.day}, ${parsed.date}` : pd}
+                        </p>
+                        {parsed && (
+                          <p className={cn("text-[11px] mt-0.5", isChosen ? "text-[#34D399]" : "text-[#8FA89F]")}>
+                            {parsed.time}
+                          </p>
+                        )}
+                      </div>
+                      {isChosen && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#10B981]/20 border border-[#10B981]/30 shrink-0">
+                          <CheckCircle2 className="size-3" /> Selected
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Match Result Section */}
       <Card className="bg-[#131916] border-[rgba(255,255,255,0.06)] signature-card-top overflow-hidden">

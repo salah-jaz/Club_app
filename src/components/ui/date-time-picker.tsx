@@ -18,6 +18,12 @@ export interface DateTimePickerProps {
   disabled?: boolean;
   /** Earliest selectable date/time (`YYYY-MM-DDTHH:mm`). Past dates/times are blocked. */
   minDateTime?: string;
+  /** When true, hides the time selection pane and displays a date-only picker. */
+  hideTime?: boolean;
+  /** Optional list of allowed JS day-of-week numbers (0 = Sun .. 6 = Sat). When non-empty, other days are disabled. */
+  allowedDays?: number[];
+  /** Optional resolver returning default `{ hour, minute }` (24-hour) when a date is picked with `hideTime`. */
+  getDefaultTimeForDate?: (date: Date) => { hour: number; minute: number } | undefined;
 }
 
 function startOfDay(date: Date): Date {
@@ -52,6 +58,9 @@ export function DateTimePicker({
   className,
   disabled = false,
   minDateTime,
+  hideTime = false,
+  allowedDays,
+  getDefaultTimeForDate,
 }: DateTimePickerProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -78,6 +87,19 @@ export function DateTimePicker({
     const d = new Date(minDateTime);
     return Number.isNaN(d.getTime()) ? undefined : d;
   }, [minDateTime]);
+
+  const disabledMatcher = React.useMemo(() => {
+    const hasMin = Boolean(minDate);
+    const hasAllowed = Array.isArray(allowedDays) && allowedDays.length > 0;
+    if (!hasMin && !hasAllowed) return undefined;
+    const minStart = minDate ? startOfDay(minDate) : undefined;
+    const allowedSet = hasAllowed ? new Set(allowedDays) : undefined;
+    return (date: Date) => {
+      if (minStart && startOfDay(date) < minStart) return true;
+      if (allowedSet && !allowedSet.has(date.getDay())) return true;
+      return false;
+    };
+  }, [minDate, allowedDays]);
 
   // Extract initial 12-hour state
   const currentHour24 = parsedDate ? parsedDate.getHours() : 19; // Default 7 PM
@@ -126,6 +148,26 @@ export function DateTimePicker({
 
   const handleDateSelect = (date: Date | undefined) => {
     if (!date) return;
+    if (Array.isArray(allowedDays) && allowedDays.length > 0 && !allowedDays.includes(date.getDay())) {
+      return;
+    }
+    if (hideTime) {
+      const resolved = getDefaultTimeForDate?.(date);
+      const h24 = resolved ? resolved.hour : 19;
+      const min = resolved ? resolved.minute : 0;
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, "0");
+      const day = String(date.getDate()).padStart(2, "0");
+      const hours = String(h24).padStart(2, "0");
+      const minutes = String(min).padStart(2, "0");
+      const formatted = clampToMinDateTime(
+        `${year}-${month}-${day}T${hours}:${minutes}`,
+        minDateTime,
+      );
+      onChange(formatted);
+      setOpen(false);
+      return;
+    }
     emitValue(date, hour12, minute, ampm);
   };
 
@@ -157,6 +199,17 @@ export function DateTimePicker({
   const triggerLabel = React.useMemo(() => {
     if (!value) return placeholder;
     const parsed = parseScheduleDateTime(value);
+    if (hideTime) {
+      if (parsed) {
+        return `${parsed.day.slice(0, 3)}, ${parsed.date}`;
+      }
+      if (!parsedDate) return placeholder;
+      try {
+        return format(parsedDate, "EEE, d MMM yyyy");
+      } catch {
+        return placeholder;
+      }
+    }
     if (parsed) {
       return `${parsed.day.slice(0, 3)}, ${parsed.date} · ${parsed.time}`;
     }
@@ -166,7 +219,7 @@ export function DateTimePicker({
     } catch {
       return placeholder;
     }
-  }, [value, parsedDate, placeholder]);
+  }, [value, parsedDate, placeholder, hideTime]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -198,12 +251,14 @@ export function DateTimePicker({
               {selectedDate ? format(selectedDate, "EEE, d MMM yyyy") : "Select Date"}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 bg-muted px-2 py-0.5 rounded-md border border-border">
-            <Clock className="w-3 h-3 text-primary" />
-            <span className="text-xs font-mono font-bold text-primary">
-              {String(hour12).padStart(2, "0")}:{String(minute).padStart(2, "0")} {ampm}
-            </span>
-          </div>
+          {!hideTime && (
+            <div className="flex items-center gap-1.5 bg-muted px-2 py-0.5 rounded-md border border-border">
+              <Clock className="w-3 h-3 text-primary" />
+              <span className="text-xs font-mono font-bold text-primary">
+                {String(hour12).padStart(2, "0")}:{String(minute).padStart(2, "0")} {ampm}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Dual-Pane Layout: Calendar (Left) & Time Controls (Right) */}
@@ -214,140 +269,142 @@ export function DateTimePicker({
               mode="single"
               selected={selectedDate}
               onSelect={handleDateSelect}
-              disabled={minDate ? { before: startOfDay(minDate) } : undefined}
+              disabled={disabledMatcher}
               initialFocus
               className="p-1 bg-card text-foreground [--cell-size:1.75rem]"
             />
           </div>
 
           {/* Time & Presets Controls Pane */}
-          <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-3 sm:w-[220px] space-y-3">
-            {/* Time Pickers */}
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold text-primary uppercase tracking-wider block">
-                Time (12-Hour)
-              </label>
+          {!hideTime && (
+            <div className="flex flex-col justify-between rounded-lg border border-border bg-card p-3 sm:w-[220px] space-y-3">
+              {/* Time Pickers */}
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold text-primary uppercase tracking-wider block">
+                  Time (12-Hour)
+                </label>
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {/* Hour */}
-                <div className="space-y-1">
-                  <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
-                    Hour
-                  </span>
-                  <div className="relative">
-                    <select
-                      value={String(hour12)}
-                      onChange={(e) => handleHourChange(e.target.value)}
-                      className="w-full bg-background border border-border text-foreground h-8 text-xs pl-2 pr-6 font-mono rounded-md appearance-none hover:border-ring focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-                    >
-                      {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
-                        <option
-                          key={h}
-                          value={String(h)}
-                          className="bg-popover text-foreground font-mono"
-                        >
-                          {String(h).padStart(2, "0")}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-3 h-3 text-muted-foreground absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <div className="grid grid-cols-3 gap-1.5">
+                  {/* Hour */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
+                      Hour
+                    </span>
+                    <div className="relative">
+                      <select
+                        value={String(hour12)}
+                        onChange={(e) => handleHourChange(e.target.value)}
+                        className="w-full bg-background border border-border text-foreground h-8 text-xs pl-2 pr-6 font-mono rounded-md appearance-none hover:border-ring focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                      >
+                        {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+                          <option
+                            key={h}
+                            value={String(h)}
+                            className="bg-popover text-foreground font-mono"
+                          >
+                            {String(h).padStart(2, "0")}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3 h-3 text-muted-foreground absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
                   </div>
-                </div>
 
-                {/* Minute */}
-                <div className="space-y-1">
-                  <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
-                    Min
-                  </span>
-                  <div className="relative">
-                    <select
-                      value={String(minute)}
-                      onChange={(e) => handleMinuteChange(e.target.value)}
-                      className="w-full bg-background border border-border text-foreground h-8 text-xs pl-2 pr-6 font-mono rounded-md appearance-none hover:border-ring focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
-                    >
-                      {Array.from({ length: 12 }, (_, i) => i * 5).map((m) => (
-                        <option
-                          key={m}
-                          value={String(m)}
-                          className="bg-popover text-foreground font-mono"
-                        >
-                          {String(m).padStart(2, "0")}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-3 h-3 text-muted-foreground absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  {/* Minute */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
+                      Min
+                    </span>
+                    <div className="relative">
+                      <select
+                        value={String(minute)}
+                        onChange={(e) => handleMinuteChange(e.target.value)}
+                        className="w-full bg-background border border-border text-foreground h-8 text-xs pl-2 pr-6 font-mono rounded-md appearance-none hover:border-ring focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-colors cursor-pointer"
+                      >
+                        {Array.from({ length: 12 }, (_, i) => i * 5).map((m) => (
+                          <option
+                            key={m}
+                            value={String(m)}
+                            className="bg-popover text-foreground font-mono"
+                          >
+                            {String(m).padStart(2, "0")}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3 h-3 text-muted-foreground absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
                   </div>
-                </div>
 
-                {/* AM/PM Toggle */}
-                <div className="space-y-1">
-                  <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
-                    Period
-                  </span>
-                  <div className="grid grid-cols-2 p-0.5 bg-background border border-border rounded-md h-8 items-center">
-                    <button
-                      type="button"
-                      onClick={() => handleAmPmChange("AM")}
-                      className={cn(
-                        "h-full text-[10px] font-bold rounded transition-all cursor-pointer flex items-center justify-center",
-                        ampm === "AM"
-                          ? "bg-primary text-primary-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      AM
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAmPmChange("PM")}
-                      className={cn(
-                        "h-full text-[10px] font-bold rounded transition-all cursor-pointer flex items-center justify-center",
-                        ampm === "PM"
-                          ? "bg-primary text-primary-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      PM
-                    </button>
+                  {/* AM/PM Toggle */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold text-muted-foreground block text-center uppercase tracking-wide">
+                      Period
+                    </span>
+                    <div className="grid grid-cols-2 p-0.5 bg-background border border-border rounded-md h-8 items-center">
+                      <button
+                        type="button"
+                        onClick={() => handleAmPmChange("AM")}
+                        className={cn(
+                          "h-full text-[10px] font-bold rounded transition-all cursor-pointer flex items-center justify-center",
+                          ampm === "AM"
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        AM
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAmPmChange("PM")}
+                        className={cn(
+                          "h-full text-[10px] font-bold rounded transition-all cursor-pointer flex items-center justify-center",
+                          ampm === "PM"
+                            ? "bg-primary text-primary-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        PM
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            {/* Quick Presets */}
-            <div className="space-y-1.5">
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">
-                Quick Presets
-              </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {QUICK_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => handleQuickTimeSelect(preset.h, preset.m, preset.p)}
-                    className={cn(
-                      "py-1 px-1.5 text-[10px] rounded-md border transition-all cursor-pointer font-mono text-center truncate font-medium",
-                      hour12 === preset.h && minute === preset.m && ampm === preset.p
-                        ? "border-primary bg-primary/15 text-primary font-bold shadow-xs"
-                        : "border-border bg-background text-foreground/80 hover:border-ring hover:text-foreground",
-                    )}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+              {/* Quick Presets */}
+              <div className="space-y-1.5">
+                <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider block">
+                  Quick Presets
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {QUICK_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => handleQuickTimeSelect(preset.h, preset.m, preset.p)}
+                      className={cn(
+                        "py-1 px-1.5 text-[10px] rounded-md border transition-all cursor-pointer font-mono text-center truncate font-medium",
+                        hour12 === preset.h && minute === preset.m && ampm === preset.p
+                          ? "border-primary bg-primary/15 text-primary font-bold shadow-xs"
+                          : "border-border bg-background text-foreground/80 hover:border-ring hover:text-foreground",
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
 
-            {/* Done Action Button */}
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setOpen(false)}
-              className="w-full h-8 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground cursor-pointer mt-auto rounded-md shadow-xs active:scale-[0.98] transition-all"
-            >
-              Done
-            </Button>
-          </div>
+              {/* Done Action Button */}
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setOpen(false)}
+                className="w-full h-8 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground cursor-pointer mt-auto rounded-md shadow-xs active:scale-[0.98] transition-all"
+              >
+                Done
+              </Button>
+            </div>
+          )}
         </div>
       </PopoverContent>
     </Popover>
